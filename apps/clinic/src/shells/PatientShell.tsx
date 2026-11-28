@@ -1,11 +1,12 @@
 /**
- * Patient experience — Liquid-Glass MedCore Care Portal synced live with MedCore OS
- * Includes: Home Summary, Visits Booking, Live Records (Labs/Rx/Vitals/Summaries) & Bills Payment, Scannable QR Health Card, and AI Symptom Triage.
+ * Patient experience — Modern Dark Glass MedCore Care Portal
+ * - Hospital-independent Personal Care Account on signup
+ * - Complete EMR Hospital Dropdown on Booking, Bills Payment & SHID Linking
+ * - Hospital SHID & QR Health Card unlock only when issued/linked by a hospital
  */
 import React, { useEffect, useState } from 'react';
 import {
   Linking,
-  SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -14,7 +15,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import type { PatientSession } from '../auth/sessionTypes';
+import {
+  EMR_HOSPITALS,
+  fetchEmrHospitals,
+  getHospitalById,
+  type EmrHospital,
+} from '../data/emrHospitals';
+import { HospitalDropdown } from '../components/ui/HospitalDropdown';
 import {
   AmbientGlowBackdrop,
   GlowButton,
@@ -25,11 +34,13 @@ import {
 } from '../components/ui/LiquidGlass';
 import { MedIcon } from '../components/ui/PremiumIcons';
 import { QrMatrix } from '../components/ui/QrMatrix';
+import { EmptyStateCard, KpiStrip, StatusPill } from '../components/ui/ClinicalScreenKit';
 import { C } from '../theme';
 import {
   bookPatientAppointmentWithEmr,
   fetchPatientCareSync,
   initPatientPayment,
+  linkPatientHospitalShid,
   sendPatientTriage,
 } from '../services/emrSyncClient';
 
@@ -37,19 +48,23 @@ type PatientTab = 'home' | 'appointments' | 'records' | 'triage' | 'card' | 'pro
 
 interface Props {
   session: PatientSession;
+  onUpdateSession?: (next: PatientSession) => void;
   onSignOut: () => void;
   onLock?: () => void;
 }
 
-export function PatientShell({ session, onSignOut, onLock }: Props) {
+export function PatientShell({ session, onUpdateSession, onSignOut, onLock }: Props) {
   const [tab, setTab] = useState<PatientTab>('home');
+  const [hospitals, setHospitals] = useState<EmrHospital[]>(EMR_HOSPITALS);
+  const [bookingHospitalId, setBookingHospitalId] = useState<string>(
+    session.facilityId || EMR_HOSPITALS[0].id
+  );
   const [department, setDepartment] = useState('General Outpatient (GOPD)');
   const [preferredSlot, setPreferredSlot] = useState('Tomorrow · 09:00 AM');
   const [bookNote, setBookNote] = useState('');
   const [bookingBusy, setBookingBusy] = useState(false);
-  const [syncState, setSyncState] = useState<SyncState>(
-    session.emrSynced ? 'live' : 'offline'
-  );
+
+  const [syncState, setSyncState] = useState<SyncState>(session.emrSynced ? 'live' : 'offline');
   const [appointments, setAppointments] = useState<any[]>([]);
   const [reminders, setReminders] = useState<any[]>([]);
   const [akshiaStatus, setAkshiaStatus] = useState<any>(null);
@@ -63,6 +78,9 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
   const [bookedToast, setBookedToast] = useState<string | null>(null);
 
   // Payment state
+  const [payHospitalId, setPayHospitalId] = useState<string>(
+    session.facilityId || EMR_HOSPITALS[0].id
+  );
   const [payAmountInput, setPayAmountInput] = useState('2500');
   const [payBusy, setPayBusy] = useState(false);
   const [paymentResult, setPaymentResult] = useState<{
@@ -71,6 +89,14 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
     authorizationUrl?: string;
     instructions?: string;
   } | null>(null);
+
+  // Link Hospital SHID state (for patients who have visited a hospital and received an SHID)
+  const [linkHospitalId, setLinkHospitalId] = useState<string>(
+    session.facilityId || EMR_HOSPITALS[0].id
+  );
+  const [linkShidInput, setLinkShidInput] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkFeedback, setLinkFeedback] = useState<string | null>(null);
 
   // AI Triage state
   const [triageInput, setTriageInput] = useState('');
@@ -81,24 +107,32 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
       text: string;
       urgency?: string;
       department?: string;
-      redFlags?: string[];
     }>
   >([
     {
       sender: 'bot',
-      text: `Hello ${session.name.split(' ')[0] || 'there'}, describe any symptoms (in English or Pidgin) and I will triage urgency and guide your care at ${session.facility}.`,
+      text: `Hello ${session.name.split(' ')[0] || 'there'}, describe your symptoms in English or Nigerian Pidgin to check urgency and find the right hospital clinic.`,
     },
   ]);
 
   const first = session.name.split(' ')[0] || 'there';
-  const patientKey = session.shid || session.patientId;
+  const hasHospitalShid = Boolean(session.hospitalIssued && session.shid);
+  const displayIdentifier = session.shid || session.careAccountId || session.patientId;
+
+  useEffect(() => {
+    void fetchEmrHospitals().then((list) => {
+      if (list && list.length > 0) setHospitals(list);
+    });
+  }, []);
 
   const refreshCareSync = async () => {
     setSyncState('syncing');
     const res = await fetchPatientCareSync({
-      shid: patientKey,
+      careAccountId: session.careAccountId || session.patientId,
+      shid: session.shid,
       phone: session.phone,
-      facilityId: session.facilityId || 'IGH-EKT',
+      email: session.email,
+      facilityId: session.facilityId,
     });
     if (res.ok) {
       setSyncState('live');
@@ -107,6 +141,17 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
       setAkshiaStatus(res.akshiaCoverage);
       if (res.records) setRecords(res.records);
       if (Array.isArray(res.bills)) setBills(res.bills);
+      if (res.hospitalIssued && res.shid && !session.hospitalIssued && onUpdateSession) {
+        const fac = res.linkedHospitals?.[0];
+        onUpdateSession({
+          ...session,
+          shid: res.shid,
+          hospitalIssued: true,
+          facilityId: fac?.facilityId || session.facilityId,
+          facility: fac?.facilityName || session.facility,
+          linkedHospitals: res.linkedHospitals,
+        });
+      }
     } else {
       setSyncState(session.emrSynced ? 'syncing' : 'offline');
     }
@@ -114,17 +159,18 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
 
   useEffect(() => {
     void refreshCareSync();
-  }, [session.patientId, session.facilityId]);
+  }, [session.patientId, session.shid]);
 
   const handleBookVisit = async () => {
+    const targetHospital = getHospitalById(bookingHospitalId);
     setBookingBusy(true);
     setBookedToast(null);
     try {
       const res = await bookPatientAppointmentWithEmr({
-        facilityId: session.facilityId || 'IGH-EKT',
-        facilityName: session.facility,
+        facilityId: targetHospital.id,
+        facilityName: targetHospital.name,
         patientName: session.name,
-        shid: patientKey,
+        shid: session.shid || session.careAccountId || session.patientId,
         phone: session.phone,
         department: bookNote.trim() ? `${department} (${bookNote.trim()})` : department,
         preferredSlot,
@@ -135,6 +181,7 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
         setAppointments((prev) => [
           {
             bookingRef: `LOCAL-${Date.now().toString(36).toUpperCase()}`,
+            facilityName: targetHospital.name,
             department,
             preferredSlot,
             status: res.synced ? 'scheduled' : 'queued',
@@ -145,8 +192,8 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
       setBookNote('');
       setBookedToast(
         res.synced
-          ? 'Booking synced live to hospital EMR Reception queue.'
-          : 'Booking saved offline and queued for hospital EMR sync.'
+          ? `Visit synced to ${targetHospital.short} Reception queue.`
+          : `Visit saved offline and queued for ${targetHospital.short}.`
       );
       setTab('home');
     } finally {
@@ -161,33 +208,70 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
     setPaymentResult(null);
     try {
       const res = await initPatientPayment({
-        facilityId: session.facilityId || 'IGH-EKT',
+        facilityId: payHospitalId,
         amountNgn: amt,
         invoiceRef,
         email: session.email,
-        shid: patientKey,
+        shid: session.shid || session.careAccountId,
         patientName: session.name,
       });
-      if (res.ok) {
-        setPaymentResult(res);
-      }
+      if (res.ok) setPaymentResult(res);
     } finally {
       setPayBusy(false);
     }
   };
 
-  const handleSendTriage = async () => {
-    const msg = triageInput.trim();
+  const handleLinkShid = async () => {
+    setLinkFeedback(null);
+    const clean = linkShidInput.trim().toUpperCase();
+    if (clean.length < 4) {
+      setLinkFeedback('Enter the Hospital ID / SHID given to you at hospital Reception / HIM.');
+      return;
+    }
+    const target = getHospitalById(linkHospitalId);
+    setLinkBusy(true);
+    try {
+      const res = await linkPatientHospitalShid({
+        shid: clean,
+        facilityId: target.id,
+        facilityName: target.name,
+        careAccountId: session.careAccountId || session.patientId,
+        phone: session.phone,
+        email: session.email,
+        patientName: session.name,
+      });
+      if (!res.ok || !res.linked) {
+        setLinkFeedback(res.error || 'Could not link Hospital SHID right now.');
+        return;
+      }
+      onUpdateSession?.({
+        ...session,
+        shid: res.shid || clean,
+        hospitalIssued: true,
+        facilityId: res.facilityId || target.id,
+        facility: res.facilityName || target.name,
+        linkedHospitals: res.linkedHospitals,
+      });
+      setLinkShidInput('');
+      setLinkFeedback(`Linked official SHID ${res.shid || clean} from ${target.short}.`);
+      void refreshCareSync();
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleSendTriage = async (customText?: string) => {
+    const msg = (customText ?? triageInput).trim();
     if (!msg) return;
-    setTriageInput('');
+    if (!customText) setTriageInput('');
     setTriageHistory((prev) => [...prev, { sender: 'patient', text: msg }]);
     setTriageBusy(true);
     try {
       const res = await sendPatientTriage({
-        facilityId: session.facilityId || 'IGH-EKT',
+        facilityId: session.facilityId,
         message: msg,
         patientName: session.name,
-        shid: patientKey,
+        shid: session.shid,
         phone: session.phone,
       });
       setTriageHistory((prev) => [
@@ -197,7 +281,6 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
           text: res.reply || res.error || 'Triage guidance temporarily unavailable.',
           urgency: res.urgency,
           department: res.recommendedDepartment,
-          redFlags: res.redFlags,
         },
       ]);
     } finally {
@@ -212,32 +295,50 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
       showsVerticalScrollIndicator={false}
     >
       <LiquidGlassCard glowColor={C.glowEmerald} intensity="strong" animateIn style={{ marginBottom: 14 }}>
-        <Text style={styles.heroEyebrow}>MEDCORE CARE PORTAL</Text>
+        <View style={styles.rowBetween}>
+          <Text style={styles.heroEyebrow}>PERSONAL HEALTH ACCOUNT</Text>
+          <StatusPill
+            label={hasHospitalShid ? 'HOSPITAL LINKED' : 'NO HOSPITAL VISIT YET'}
+            tone={hasHospitalShid ? 'emerald' : 'amber'}
+          />
+        </View>
         <Text style={styles.hello}>Hello, {first}</Text>
-        <Text style={styles.heroSub}>{session.facility}</Text>
+        <Text style={styles.heroSub}>
+          {hasHospitalShid && session.facility
+            ? `Linked Hospital: ${session.facility}`
+            : 'Book a visit at any MedCore hospital to receive an official SHID & digital card.'}
+        </Text>
         <View style={styles.mrnPill}>
           <MedIcon name="card" size={13} color="#6EE7B7" badge={false} />
-          <Text style={styles.mrn}>{patientKey}</Text>
+          <Text style={styles.mrn}>{displayIdentifier}</Text>
         </View>
       </LiquidGlassCard>
 
-      <Text style={styles.section}>Quick Actions</Text>
+      <KpiStrip
+        items={[
+          { label: 'Upcoming Visits', value: appointments.length, accent: C.glowEmerald },
+          { label: 'Synced Records', value: records.labs.length + records.prescriptions.length, accent: C.glowBlue },
+          { label: 'Hospital Status', value: hasHospitalShid ? 'Issued' : 'Unlinked', accent: hasHospitalShid ? C.glowCyan : C.glowAmber },
+        ]}
+      />
+
+      <Text style={styles.section}>Care Services</Text>
       <View style={styles.grid}>
         {[
-          { k: 'appointments' as const, icon: 'calendar' as const, label: 'Book Visit', glow: C.glowEmerald },
+          { k: 'appointments' as const, icon: 'calendar' as const, label: 'Book Hospital Visit', glow: C.glowEmerald },
           { k: 'records' as const, icon: 'clipboard' as const, label: 'Records & Bills', glow: C.glowBlue },
           { k: 'triage' as const, icon: 'sparkles' as const, label: 'Symptom Triage', glow: C.glowCyan },
-          { k: 'card' as const, icon: 'card' as const, label: 'Health Card QR', glow: C.glowViolet },
+          { k: 'card' as const, icon: 'card' as const, label: hasHospitalShid ? 'Health Card QR' : 'Link Hospital SHID', glow: C.glowViolet },
         ].map((a) => (
           <TouchableOpacity
             key={a.k}
             style={styles.gridItem}
             onPress={() => setTab(a.k)}
-            activeOpacity={0.88}
+            activeOpacity={0.86}
           >
             <LiquidGlassCard glowColor={a.glow} style={styles.gridGlass}>
               <MedIcon name={a.icon} size={18} color="#FFFFFF" glowColor={a.glow} />
-              <Text style={styles.gridLabel}>{a.label}</Text>
+              <Text style={styles.gridLabel} numberOfLines={1}>{a.label}</Text>
             </LiquidGlassCard>
           </TouchableOpacity>
         ))}
@@ -251,15 +352,18 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
 
       <LiquidGlassCard glowColor={C.glowCyan} style={{ marginBottom: 14 }}>
         <View style={styles.rowBetween}>
-          <Text style={styles.cardTitle}>Upcoming Visits ({appointments.length})</Text>
+          <Text style={styles.cardTitle}>Upcoming Appointments ({appointments.length})</Text>
           <TouchableOpacity onPress={refreshCareSync}>
-            <Text style={styles.linkText}>Refresh EMR</Text>
+            <Text style={styles.linkText}>Refresh</Text>
           </TouchableOpacity>
         </View>
         {appointments.length > 0 ? (
           appointments.slice(0, 3).map((a, idx) => (
             <View key={a.bookingRef || idx} style={styles.visitRow}>
-              <Text style={styles.visitTitle}>{a.department || 'General OPD'}</Text>
+              <Text style={styles.visitTitle}>
+                {a.facilityName ? `${a.facilityName} · ` : ''}
+                {a.department || 'General OPD'}
+              </Text>
               <Text style={styles.visitMeta}>
                 {a.preferredSlot || 'Tomorrow'} · {a.bookingRef || 'Scheduled'}
               </Text>
@@ -267,12 +371,12 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
           ))
         ) : (
           <Text style={styles.cardBody}>
-            No upcoming visits scheduled yet. Book a slot and it syncs straight to {session.facility} Reception.
+            No hospital appointments booked yet. Pick any facility from our 39+ EMR hospitals when ready.
           </Text>
         )}
         <View style={{ marginTop: 12 }}>
           <GlowButton
-            label="Book a Hospital Visit"
+            label="Book a Hospital Appointment"
             icon="calendar"
             variant="emerald"
             onPress={() => setTab('appointments')}
@@ -282,10 +386,10 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
 
       {reminders.length > 0 && (
         <LiquidGlassCard glowColor={C.glowViolet}>
-          <Text style={styles.cardTitle}>Care Reminders from EMR</Text>
+          <Text style={styles.cardTitle}>Preventive Check-In Reminders</Text>
           {reminders.slice(0, 2).map((r: any, idx: number) => (
             <Text key={idx} style={[styles.cardBody, { marginTop: 6 }]}>
-              • {r.title || r.message || r.track || 'Scheduled check-in reminder'}
+              • {r.title || r.message || r.track || 'Routine wellness check-in'}
             </Text>
           ))}
         </LiquidGlassCard>
@@ -294,10 +398,22 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
   );
 
   const renderAppointments = () => (
-    <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 112 }}>
-      <Text style={styles.section}>Book a Visit (EMR Live Sync)</Text>
+    <ScrollView
+      style={styles.content}
+      contentContainerStyle={{ paddingBottom: 112 }}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.section}>Book a Hospital Visit</Text>
       <LiquidGlassCard glowColor={C.glowEmerald}>
-        <Text style={styles.label}>DEPARTMENT</Text>
+        <HospitalDropdown
+          hospitals={hospitals}
+          selectedId={bookingHospitalId}
+          onSelect={(h) => setBookingHospitalId(h.id)}
+          label={`CHOOSE HOSPITAL (${hospitals.length} EMR FACILITIES)`}
+          accentColor={C.glowEmerald}
+        />
+
+        <Text style={styles.label}>CLINIC DEPARTMENT</Text>
         <View style={styles.chipWrap}>
           {['General Outpatient (GOPD)', 'Antenatal / Maternity', 'Paediatrics', 'Chronic Care / HTN'].map((d) => (
             <TouchableOpacity
@@ -323,7 +439,7 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
           ))}
         </View>
 
-        <Text style={styles.label}>SYMPTOMS / REASON FOR VISIT</Text>
+        <Text style={styles.label}>REASON FOR VISIT / SYMPTOMS</Text>
         <TextInput
           style={styles.input}
           placeholder="e.g. Follow-up checkup, fever, blood pressure review"
@@ -333,7 +449,7 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
         />
 
         <GlowButton
-          label="Confirm Appointment & Sync to EMR"
+          label="Confirm Visit with Hospital EMR"
           icon="check"
           variant="emerald"
           loading={bookingBusy}
@@ -344,67 +460,87 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
   );
 
   const renderRecords = () => (
-    <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 112 }}>
+    <ScrollView
+      style={styles.content}
+      contentContainerStyle={{ paddingBottom: 112 }}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={styles.rowBetween}>
-        <Text style={styles.section}>Records &amp; Hospital Bills</Text>
+        <Text style={styles.section}>Medical Records &amp; Bills</Text>
         <TouchableOpacity onPress={refreshCareSync}>
-          <Text style={styles.linkText}>Sync Now</Text>
+          <Text style={styles.linkText}>Sync EMR</Text>
         </TouchableOpacity>
       </View>
 
-      <LiquidGlassCard glowColor={C.glowBlue} style={{ marginBottom: 12 }}>
-        <Text style={styles.cardTitle}>
-          Prescriptions ({records.prescriptions.length}) &amp; Lab Results ({records.labs.length})
-        </Text>
-        {records.prescriptions.length === 0 && records.labs.length === 0 && records.summaries.length === 0 ? (
-          <Text style={styles.cardBody}>
-            Verified prescriptions, vitals, and clinician summaries from {session.facility} appear here automatically once signed off in MedCore OS.
+      {records.prescriptions.length === 0 &&
+      records.labs.length === 0 &&
+      records.summaries.length === 0 ? (
+        <EmptyStateCard
+          icon="clipboard"
+          glowColor={C.glowBlue}
+          title={hasHospitalShid ? 'No Clinical Releases Yet' : 'No Hospital Records Yet'}
+          description={
+            hasHospitalShid
+              ? 'Lab results, signed e-prescriptions, and visit summaries from your linked hospitals will sync here automatically.'
+              : 'Records only appear after you check in at a MedCore hospital and the facility issues your SHID. Already have a hospital SHID? Link it under the Card tab.'
+          }
+        />
+      ) : (
+        <LiquidGlassCard glowColor={C.glowBlue} style={{ marginBottom: 12 }}>
+          <Text style={styles.cardTitle}>
+            Prescriptions ({records.prescriptions.length}) &amp; Lab Results ({records.labs.length})
           </Text>
-        ) : (
-          <>
-            {records.summaries.map((s, i) => (
-              <View key={`s-${i}`} style={styles.visitRow}>
-                <Text style={styles.visitTitle}>Clinical Summary: {s.title}</Text>
-                <Text style={styles.visitMeta}>{s.updatedAt?.slice(0, 10) || 'EMR Record'}</Text>
-              </View>
-            ))}
-            {records.prescriptions.map((rx, i) => (
-              <View key={`rx-${i}`} style={styles.visitRow}>
-                <Text style={styles.visitTitle}>Rx: {rx.name || rx.medication || rx.drug || 'Prescription'}</Text>
-                <Text style={styles.visitMeta}>{rx.dosage || rx.notes || rx.status || 'Dispensed'}</Text>
-              </View>
-            ))}
-            {records.labs.map((lab, i) => (
-              <View key={`lab-${i}`} style={styles.visitRow}>
-                <Text style={styles.visitTitle}>Lab/Order: {lab.name || lab.title || 'Diagnostic Order'}</Text>
-                <Text style={styles.visitMeta}>{lab.status || 'Synced with LIS'}</Text>
-              </View>
-            ))}
-          </>
-        )}
-      </LiquidGlassCard>
-
-      <LiquidGlassCard glowColor={C.glowAmber} style={{ marginBottom: 12 }}>
-        <Text style={styles.cardTitle}>Bills &amp; Copay Checkout</Text>
-        {bills.length > 0 &&
-          bills.map((b, i) => (
-            <View key={`b-${i}`} style={styles.visitRow}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.visitTitle}>{b.description || b.title || b.reference || 'Hospital Invoice'}</Text>
-                <Text style={[styles.visitMeta, { fontWeight: '800' }]}>
-                  NGN {Number(b.amountNgn || b.amount || 0).toLocaleString()}
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => void handlePayHospitalBill(b.reference, Number(b.amountNgn || b.amount || 2500))}
-                style={{ marginTop: 4 }}
-              >
-                <Text style={styles.linkText}>Pay This Invoice →</Text>
-              </TouchableOpacity>
+          {records.summaries.map((s, i) => (
+            <View key={`s-${i}`} style={styles.visitRow}>
+              <Text style={styles.visitTitle}>Summary: {s.title}</Text>
+              <Text style={styles.visitMeta}>{s.updatedAt?.slice(0, 10) || 'EMR Record'}</Text>
             </View>
           ))}
+          {records.prescriptions.map((rx, i) => (
+            <View key={`rx-${i}`} style={styles.visitRow}>
+              <Text style={styles.visitTitle}>Rx: {rx.name || rx.medication || rx.drug || 'Prescription'}</Text>
+              <Text style={styles.visitMeta}>{rx.dosage || rx.notes || rx.status || 'Dispensed'}</Text>
+            </View>
+          ))}
+          {records.labs.map((lab, i) => (
+            <View key={`lab-${i}`} style={styles.visitRow}>
+              <Text style={styles.visitTitle}>Lab: {lab.name || lab.title || 'Diagnostic Order'}</Text>
+              <Text style={styles.visitMeta}>{lab.status || 'Synced with LIS'}</Text>
+            </View>
+          ))}
+        </LiquidGlassCard>
+      )}
 
-        <Text style={[styles.label, { marginTop: 10 }]}>PAY COPAY / DEPOSIT AMOUNT (NGN)</Text>
+      <LiquidGlassCard glowColor={C.glowAmber} style={{ marginBottom: 12 }}>
+        <Text style={styles.cardTitle}>Hospital Bills &amp; Copay Checkout</Text>
+        {bills.map((b, i) => (
+          <View key={`b-${i}`} style={styles.visitRow}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.visitTitle}>{b.description || b.title || b.reference || 'Invoice'}</Text>
+              <Text style={[styles.visitMeta, { fontWeight: '800' }]}>
+                NGN {Number(b.amountNgn || b.amount || 0).toLocaleString()}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => void handlePayHospitalBill(b.reference, Number(b.amountNgn || b.amount || 2500))}
+              style={{ marginTop: 4 }}
+            >
+              <Text style={styles.linkText}>Pay Invoice →</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+
+        <View style={{ marginTop: 8 }}>
+          <HospitalDropdown
+            hospitals={hospitals}
+            selectedId={payHospitalId}
+            onSelect={(h) => setPayHospitalId(h.id)}
+            label="PAY TO HOSPITAL"
+            accentColor={C.glowAmber}
+          />
+        </View>
+
+        <Text style={styles.label}>AMOUNT (NGN)</Text>
         <TextInput
           style={styles.input}
           value={payAmountInput}
@@ -440,8 +576,24 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
   );
 
   const renderTriage = () => (
-    <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 112 }}>
-      <Text style={styles.section}>AI Symptom Triage &amp; Care Guide</Text>
+    <ScrollView
+      style={styles.content}
+      contentContainerStyle={{ paddingBottom: 112 }}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.section}>AI Symptom Triage</Text>
+      <View style={styles.chipWrap}>
+        {['High fever since yesterday', 'High BP & headache', 'Pregnancy / ANC check'].map((q) => (
+          <TouchableOpacity
+            key={q}
+            onPress={() => void handleSendTriage(q)}
+            style={styles.chip}
+          >
+            <Text style={styles.chipText}>{q}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
       <LiquidGlassCard glowColor={C.glowCyan} style={{ marginBottom: 12 }}>
         {triageHistory.map((m, idx) => (
           <View
@@ -471,74 +623,133 @@ export function PatientShell({ session, onSignOut, onLock }: Props) {
           style={styles.input}
           value={triageInput}
           onChangeText={setTriageInput}
-          placeholder="e.g. High fever since yesterday, headache, body weak"
+          placeholder="Type symptoms to assess urgency…"
           placeholderTextColor="#64748B"
         />
         <GlowButton
-          label={triageBusy ? 'Analyzing…' : 'Check Urgency & Department'}
+          label={triageBusy ? 'Analyzing…' : 'Check Urgency & Clinic'}
           icon="sparkles"
           variant="primary"
           loading={triageBusy}
-          onPress={handleSendTriage}
+          onPress={() => void handleSendTriage()}
         />
       </LiquidGlassCard>
     </ScrollView>
   );
 
   const renderCard = () => (
-    <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 112 }}>
-      <LiquidGlassCard glowColor={C.glowViolet} intensity="strong" animateIn>
-        <View style={styles.rowBetween}>
-          <Text style={styles.idBrand}>MEDCORE DIGITAL HEALTH CARD</Text>
-          <MedIcon name="sparkles" size={16} color="#C4B5FD" badge={false} />
-        </View>
-        <Text style={styles.idName}>{session.name}</Text>
+    <ScrollView
+      style={styles.content}
+      contentContainerStyle={{ paddingBottom: 112 }}
+      showsVerticalScrollIndicator={false}
+    >
+      {hasHospitalShid && session.shid ? (
+        <LiquidGlassCard glowColor={C.glowViolet} intensity="strong" animateIn style={{ marginBottom: 14 }}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.idBrand}>OFFICIAL HOSPITAL HEALTH CARD</Text>
+            <StatusPill label="VERIFIED" tone="emerald" />
+          </View>
+          <Text style={styles.idName}>{session.name}</Text>
 
-        <View style={{ alignItems: 'center', marginVertical: 14 }}>
-          <QrMatrix
-            value={`MEDCORE:SHID:${patientKey}:${session.facilityId || 'IGH-EKT'}`}
-            size={126}
-            label={`SHID · ${patientKey}`}
-          />
-        </View>
+          <View style={{ alignItems: 'center', marginVertical: 14 }}>
+            <QrMatrix
+              value={`MEDCORE:SHID:${session.shid}:${session.facilityId || 'IGH-EKT'}`}
+              size={130}
+              label={`SHID · ${session.shid}`}
+            />
+          </View>
 
-        <View style={styles.idDivider} />
-        <Text style={styles.idMeta}>SHID / ID: {patientKey}</Text>
-        <Text style={styles.idMeta}>Primary Facility: {session.facility}</Text>
-        <Text style={styles.idMeta}>Phone: {session.phone || 'On file'}</Text>
-        {akshiaStatus && (
-          <Text style={[styles.idMeta, { color: '#6EE7B7', marginTop: 8 }]}>
-            AKSHIA Status: {akshiaStatus.status || akshiaStatus.tier || 'Verified Enrollee'}
+          <View style={styles.idDivider} />
+          <Text style={styles.idMeta}>Hospital SHID: {session.shid}</Text>
+          <Text style={styles.idMeta}>Issuing Hospital: {session.facility || session.facilityId}</Text>
+          <Text style={styles.idMeta}>Phone: {session.phone || 'On file'}</Text>
+          {akshiaStatus && (
+            <Text style={[styles.idMeta, { color: '#6EE7B7', marginTop: 8 }]}>
+              AKSHIA Coverage: {akshiaStatus.status || akshiaStatus.tier || 'Active Enrollee'}
+            </Text>
+          )}
+        </LiquidGlassCard>
+      ) : (
+        <LiquidGlassCard glowColor={C.glowAmber} style={{ marginBottom: 14 }}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.cardTitle}>Hospital SHID Not Issued Yet</Text>
+            <StatusPill label="UNVISITED" tone="amber" />
+          </View>
+          <Text style={styles.cardBody}>
+            Digital Hospital Health Cards &amp; SHID numbers are issued strictly by a hospital HIM / Reception desk after you visit and register in person. Book an appointment to visit, or link an existing SHID below if a hospital has already issued one to you.
+          </Text>
+        </LiquidGlassCard>
+      )}
+
+      <LiquidGlassCard glowColor={C.glowBlue}>
+        <Text style={styles.cardTitle}>Link Existing Hospital SHID</Text>
+        <Text style={[styles.cardBody, { marginBottom: 12 }]}>
+          Already visited a MedCore hospital and given an SHID card? Select that hospital and enter your SHID below.
+        </Text>
+        <HospitalDropdown
+          hospitals={hospitals}
+          selectedId={linkHospitalId}
+          onSelect={(h) => setLinkHospitalId(h.id)}
+          label="ISSUING HOSPITAL"
+          accentColor={C.glowBlue}
+        />
+        <Text style={styles.label}>HOSPITAL-ISSUED SHID *</Text>
+        <TextInput
+          style={styles.input}
+          value={linkShidInput}
+          onChangeText={setLinkShidInput}
+          placeholder="e.g. SHID-AKS-123456"
+          placeholderTextColor="#64748B"
+          autoCapitalize="characters"
+        />
+        {linkFeedback && (
+          <Text style={[styles.payDesc, { color: '#7DD3FC', marginBottom: 10 }]}>
+            {linkFeedback}
           </Text>
         )}
+        <GlowButton
+          label={linkBusy ? 'Linking…' : 'Link Hospital SHID'}
+          icon="check"
+          variant="primary"
+          loading={linkBusy}
+          onPress={handleLinkShid}
+        />
       </LiquidGlassCard>
     </ScrollView>
   );
 
   const renderProfile = () => (
-    <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 112 }}>
-      <Text style={styles.section}>Patient Profile</Text>
+    <ScrollView
+      style={styles.content}
+      contentContainerStyle={{ paddingBottom: 112 }}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.section}>Personal Profile</Text>
       <LiquidGlassCard glowColor={C.glowCyan} style={{ marginBottom: 16 }}>
         <Text style={styles.rowLabel}>Full Name</Text>
         <Text style={styles.rowValue}>{session.name}</Text>
-        <Text style={styles.rowLabel}>Patient / SHID</Text>
-        <Text style={styles.rowValue}>{patientKey}</Text>
-        <Text style={styles.rowLabel}>Registered Facility</Text>
-        <Text style={styles.rowValue}>{session.facility} ({session.facilityId})</Text>
+        <Text style={styles.rowLabel}>Care Account ID</Text>
+        <Text style={styles.rowValue}>{session.careAccountId || session.patientId}</Text>
+        <Text style={styles.rowLabel}>Hospital-Issued SHID</Text>
+        <Text style={styles.rowValue}>
+          {hasHospitalShid && session.shid ? session.shid : 'Not yet issued (visit a hospital)'}
+        </Text>
+        <Text style={styles.rowLabel}>Contact</Text>
+        <Text style={styles.rowValue}>{session.phone || session.email || 'On file'}</Text>
       </LiquidGlassCard>
       <GlowButton label="Sign Out" icon="logout" variant="danger" onPress={onSignOut} />
     </ScrollView>
   );
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <StatusBar barStyle="light-content" backgroundColor={C.canvas} />
       <AmbientGlowBackdrop variant="care" />
 
       <View style={styles.header}>
-        <View>
-          <Text style={styles.brand}>MedCore Care</Text>
-          <Text style={styles.patientName}>{session.name}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.brand}>MEDCORE CARE</Text>
+          <Text style={styles.patientName} numberOfLines={1}>{session.name}</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <LiveSyncPill state={syncState} onPress={refreshCareSync} />
@@ -584,43 +795,43 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
   },
-  brand: { color: '#6EE7B7', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8 },
-  patientName: { color: '#FFFFFF', fontSize: 17, fontWeight: '800', marginTop: 1 },
+  brand: { color: '#6EE7B7', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  patientName: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 1 },
   lockBtn: {
     width: 34,
     height: 34,
-    borderRadius: 12,
-    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+    borderRadius: 11,
+    backgroundColor: 'rgba(56, 189, 248, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.35)',
+    borderColor: 'rgba(56, 189, 248, 0.3)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerBtn: {
     width: 34,
     height: 34,
-    borderRadius: 12,
-    backgroundColor: 'rgba(244, 63, 94, 0.16)',
+    borderRadius: 11,
+    backgroundColor: 'rgba(244, 63, 94, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(251, 113, 133, 0.35)',
+    borderColor: 'rgba(251, 113, 133, 0.3)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   content: { flex: 1, paddingHorizontal: 14 },
-  heroEyebrow: { color: '#6EE7B7', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.9 },
-  hello: { color: '#FFFFFF', fontSize: 24, fontWeight: '800', marginTop: 4 },
-  heroSub: { color: '#CBD5E1', marginTop: 4, fontSize: 13 },
+  heroEyebrow: { color: '#6EE7B7', fontSize: 10, fontWeight: '900', letterSpacing: 0.9 },
+  hello: { color: '#FFFFFF', fontSize: 23, fontWeight: '900', marginTop: 6 },
+  heroSub: { color: '#CBD5E1', marginTop: 4, fontSize: 12.5, lineHeight: 18 },
   mrnPill: {
     alignSelf: 'flex-start',
     marginTop: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(16, 185, 129, 0.18)',
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
     borderWidth: 1,
-    borderColor: 'rgba(52, 211, 153, 0.45)',
+    borderColor: 'rgba(52, 211, 153, 0.38)',
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
@@ -629,9 +840,9 @@ const styles = StyleSheet.create({
   section: { fontSize: 14, fontWeight: '800', color: '#E2E8F0', marginBottom: 10, marginTop: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
   gridItem: { width: '48%' },
-  gridGlass: { alignItems: 'center', paddingVertical: 16, gap: 8 },
-  gridLabel: { color: '#F8FAFC', fontSize: 13, fontWeight: '800' },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  gridGlass: { alignItems: 'center', paddingVertical: 15, gap: 8 },
+  gridLabel: { color: '#F8FAFC', fontSize: 12.5, fontWeight: '800' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   linkText: { color: '#38BDF8', fontSize: 12, fontWeight: '700' },
   cardTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', marginBottom: 6 },
   cardBody: { color: '#94A3B8', fontSize: 12.5, lineHeight: 18 },
@@ -642,22 +853,22 @@ const styles = StyleSheet.create({
   },
   visitTitle: { color: '#F8FAFC', fontSize: 13, fontWeight: '700' },
   visitMeta: { color: '#6EE7B7', fontSize: 11.5, marginTop: 2 },
-  label: { color: '#94A3B8', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.5, marginBottom: 6 },
+  label: { color: '#94A3B8', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.6, marginBottom: 6 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
   chip: {
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: 'rgba(255,255,255,0.05)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
   },
-  chipActive: { backgroundColor: 'rgba(16, 185, 129, 0.24)', borderColor: C.glowEmerald },
+  chipActive: { backgroundColor: 'rgba(16, 185, 129, 0.22)', borderColor: C.glowEmerald },
   chipText: { color: '#CBD5E1', fontSize: 11.5, fontWeight: '700' },
   input: {
-    backgroundColor: 'rgba(2, 6, 23, 0.65)',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.25)',
+    borderColor: 'rgba(148, 163, 184, 0.22)',
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 11,
@@ -684,7 +895,7 @@ const styles = StyleSheet.create({
     maxWidth: '88%',
   },
   msgBot: {
-    backgroundColor: 'rgba(255,255,255,0.07)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
     alignSelf: 'flex-start',
@@ -694,7 +905,7 @@ const styles = StyleSheet.create({
   msgText: { color: '#F8FAFC', fontSize: 13, lineHeight: 18 },
   idBrand: { color: '#C4B5FD', fontSize: 11, fontWeight: '800', letterSpacing: 0.9 },
   idName: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', marginTop: 10 },
-  idDivider: { height: 1, backgroundColor: 'rgba(255,255,255,0.16)', marginVertical: 12 },
+  idDivider: { height: 1, backgroundColor: 'rgba(255,255,255,0.14)', marginVertical: 12 },
   idMeta: { color: '#E2E8F0', fontSize: 13, marginBottom: 4, fontWeight: '600' },
   rowLabel: { color: '#94A3B8', fontSize: 11, fontWeight: '700', marginTop: 8 },
   rowValue: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', marginTop: 2 },

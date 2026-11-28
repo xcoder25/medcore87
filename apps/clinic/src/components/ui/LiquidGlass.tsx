@@ -10,6 +10,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { C } from '../../theme';
 import { MedIcon, type MedIconName } from './PremiumIcons';
 
@@ -22,7 +23,8 @@ const WEB_GLASS_BLUR: Record<string, unknown> =
     : {};
 
 /**
- * Animated ambient aurora background for MedCore's Liquid-Glass aesthetic.
+ * Refined deep atmospheric aurora backdrop for MedCore's obsidian dark theme.
+ * Uses ultra-soft multi-ring atmospheric gradients to eliminate harsh circular edges on Android.
  */
 export const AmbientGlowBackdrop: React.FC<{ variant?: 'clinical' | 'care' | 'auth' }> = ({
   variant = 'auth',
@@ -34,13 +36,13 @@ export const AmbientGlowBackdrop: React.FC<{ variant?: 'clinical' | 'care' | 'au
       Animated.sequence([
         Animated.timing(pulse, {
           toValue: 1,
-          duration: 3800,
+          duration: 4200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(pulse, {
           toValue: 0,
-          duration: 3800,
+          duration: 4200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
@@ -50,8 +52,8 @@ export const AmbientGlowBackdrop: React.FC<{ variant?: 'clinical' | 'care' | 'au
     return () => loop.stop();
   }, [pulse]);
 
-  const orbScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.14] });
-  const orbOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.32, 0.56] });
+  const orbScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] });
+  const orbOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.07, 0.12] });
 
   const c1 = variant === 'care' ? '#10B981' : '#0EA5E9';
   const c2 = variant === 'care' ? '#06B6D4' : '#6366F1';
@@ -60,25 +62,22 @@ export const AmbientGlowBackdrop: React.FC<{ variant?: 'clinical' | 'care' | 'au
     <View style={[StyleSheet.absoluteFill, { backgroundColor: C.canvas, overflow: 'hidden' }]} pointerEvents="none">
       <Animated.View
         style={[
-          styles.orbTopRight,
-          {
-            backgroundColor: c1,
-            opacity: orbOpacity,
-            transform: [{ scale: orbScale }],
-          },
+          styles.haloOuterTop,
+          { backgroundColor: c1, opacity: orbOpacity, transform: [{ scale: orbScale }] },
         ]}
       />
       <Animated.View
         style={[
-          styles.orbBottomLeft,
-          {
-            backgroundColor: c2,
-            opacity: orbOpacity,
-            transform: [{ scale: orbScale }],
-          },
+          styles.haloInnerTop,
+          { backgroundColor: c1, opacity: orbOpacity, transform: [{ scale: orbScale }] },
         ]}
       />
-      <View style={styles.orbCenterGlow} />
+      <Animated.View
+        style={[
+          styles.haloOuterBottom,
+          { backgroundColor: c2, opacity: orbOpacity, transform: [{ scale: orbScale }] },
+        ]}
+      />
     </View>
   );
 };
@@ -91,6 +90,9 @@ interface LiquidGlassCardProps {
   animateIn?: boolean;
 }
 
+/**
+ * Clean translucent glass surface — avoids Android elevation dark inner-box artifact.
+ */
 export const LiquidGlassCard: React.FC<LiquidGlassCardProps> = ({
   children,
   style,
@@ -104,7 +106,7 @@ export const LiquidGlassCard: React.FC<LiquidGlassCardProps> = ({
     if (!animateIn) return;
     Animated.timing(anim, {
       toValue: 1,
-      duration: 420,
+      duration: 360,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
@@ -116,18 +118,18 @@ export const LiquidGlassCard: React.FC<LiquidGlassCardProps> = ({
         styles.glassCard,
         {
           backgroundColor: intensity === 'strong' ? C.glassStrong : C.glass,
-          borderColor: `${glowColor}44`,
-          shadowColor: glowColor,
+          borderColor: `${glowColor}38`,
           opacity: anim,
           transform: [
             {
               translateY: anim.interpolate({
                 inputRange: [0, 1],
-                outputRange: [10, 0],
+                outputRange: [8, 0],
               }),
             },
           ],
         },
+        Platform.OS === 'ios' ? { shadowColor: glowColor } : undefined,
         WEB_GLASS_BLUR as ViewStyle,
         style,
       ]}
@@ -160,16 +162,16 @@ export const GlowButton: React.FC<GlowButtonProps> = ({
   const scale = useRef(new Animated.Value(1)).current;
 
   const palette = {
-    primary: { bg: '#0284C7', border: '#38BDF8', glow: '#38BDF8', text: '#FFFFFF' },
-    emerald: { bg: '#059669', border: '#34D399', glow: '#10B981', text: '#FFFFFF' },
-    violet: { bg: '#6D28D9', border: '#A78BFA', glow: '#8B5CF6', text: '#FFFFFF' },
-    danger: { bg: '#BE123C', border: '#FB7185', glow: '#F43F5E', text: '#FFFFFF' },
-    glass: { bg: 'rgba(255,255,255,0.1)', border: 'rgba(255,255,255,0.28)', glow: '#38BDF8', text: '#E0F2FE' },
+    primary: { bg: '#0284C7', border: '#38BDF8', text: '#FFFFFF' },
+    emerald: { bg: '#059669', border: '#34D399', text: '#FFFFFF' },
+    violet: { bg: '#6D28D9', border: '#A78BFA', text: '#FFFFFF' },
+    danger: { bg: '#BE123C', border: '#FB7185', text: '#FFFFFF' },
+    glass: { bg: 'rgba(255,255,255,0.08)', border: 'rgba(255,255,255,0.22)', text: '#E2E8F0' },
   }[variant];
 
   const handlePressIn = () => {
     Animated.spring(scale, {
-      toValue: 0.96,
+      toValue: 0.97,
       useNativeDriver: true,
       speed: 35,
       bounciness: 6,
@@ -196,7 +198,6 @@ export const GlowButton: React.FC<GlowButtonProps> = ({
           {
             backgroundColor: palette.bg,
             borderColor: palette.border,
-            shadowColor: palette.glow,
             opacity: disabled ? 0.55 : 1,
           },
           WEB_GLASS_BLUR as ViewStyle,
@@ -205,7 +206,7 @@ export const GlowButton: React.FC<GlowButtonProps> = ({
       >
         <View style={styles.btnSpecular} pointerEvents="none" />
         {icon && <MedIcon name={icon} size={15} color={palette.text} badge={false} />}
-        <Text style={[styles.glowBtnText, { color: palette.text }]}>
+        <Text style={[styles.glowBtnText, { color: palette.text }]} numberOfLines={1}>
           {loading ? 'Please wait…' : label}
         </Text>
       </Pressable>
@@ -220,7 +221,7 @@ export const LiveSyncPill: React.FC<{
   label?: string;
   onPress?: () => void;
 }> = ({ state, label, onPress }) => {
-  const pulse = useRef(new Animated.Value(0.45)).current;
+  const pulse = useRef(new Animated.Value(0.5)).current;
 
   useEffect(() => {
     if (state === 'offline') {
@@ -229,18 +230,16 @@ export const LiveSyncPill: React.FC<{
     }
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0.4, duration: 900, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 1, duration: 950, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.45, duration: 950, useNativeDriver: true }),
       ])
     );
     loop.start();
     return () => loop.stop();
   }, [state, pulse]);
 
-  const color =
-    state === 'live' ? '#34D399' : state === 'syncing' ? '#38BDF8' : '#FBBF24';
-  const text =
-    label || (state === 'live' ? 'EMR LIVE' : state === 'syncing' ? 'SYNCING' : 'OFFLINE QUEUE');
+  const color = state === 'live' ? '#34D399' : state === 'syncing' ? '#38BDF8' : '#FBBF24';
+  const text = label || (state === 'live' ? 'LIVE' : state === 'syncing' ? 'SYNC' : 'OFFLINE');
 
   return (
     <Pressable
@@ -248,17 +247,12 @@ export const LiveSyncPill: React.FC<{
       style={[
         styles.syncPill,
         {
-          borderColor: `${color}66`,
-          backgroundColor: `${color}1A`,
+          borderColor: `${color}55`,
+          backgroundColor: `${color}18`,
         },
       ]}
     >
-      <Animated.View
-        style={[
-          styles.syncDot,
-          { backgroundColor: color, opacity: pulse, shadowColor: color },
-        ]}
-      />
+      <Animated.View style={[styles.syncDot, { backgroundColor: color, opacity: pulse }]} />
       <Text style={[styles.syncPillText, { color }]}>{text}</Text>
     </Pressable>
   );
@@ -281,8 +275,11 @@ export function LiquidTabBar<K extends string>({
   onSelect: (k: K) => void;
   accentColor?: string;
 }) {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(10, insets.bottom + 4);
+
   return (
-    <View style={styles.dockOuter}>
+    <View style={[styles.dockOuter, { paddingBottom: bottomPad }]}>
       <View style={[styles.dockGlass, WEB_GLASS_BLUR as ViewStyle]}>
         {items.map((item) => {
           const active = item.key === activeKey;
@@ -293,11 +290,8 @@ export function LiquidTabBar<K extends string>({
               style={[
                 styles.dockItem,
                 active && {
-                  backgroundColor: `${accentColor}26`,
-                  borderColor: `${accentColor}66`,
-                  shadowColor: accentColor,
-                  shadowOpacity: 0.45,
-                  shadowRadius: 10,
+                  backgroundColor: `${accentColor}20`,
+                  borderColor: `${accentColor}55`,
                 },
               ]}
             >
@@ -307,7 +301,7 @@ export function LiquidTabBar<K extends string>({
                 color={active ? '#FFFFFF' : '#94A3B8'}
                 badge={false}
               />
-              <Text style={[styles.dockLabel, active && { color: '#FFFFFF' }]} numberOfLines={1}>
+              <Text style={[styles.dockLabel, active && { color: '#FFFFFF', fontWeight: '800' }]} numberOfLines={1}>
                 {item.label}
               </Text>
               {active && <View style={[styles.dockIndicator, { backgroundColor: accentColor }]} />}
@@ -320,73 +314,64 @@ export function LiquidTabBar<K extends string>({
 }
 
 const styles = StyleSheet.create({
-  orbTopRight: {
+  haloOuterTop: {
+    position: 'absolute',
+    top: -160,
+    right: -140,
+    width: 420,
+    height: 420,
+    borderRadius: 210,
+  },
+  haloInnerTop: {
     position: 'absolute',
     top: -110,
     right: -90,
-    width: 310,
-    height: 310,
-    borderRadius: 180,
+    width: 280,
+    height: 280,
+    borderRadius: 140,
   },
-  orbBottomLeft: {
+  haloOuterBottom: {
     position: 'absolute',
-    bottom: -120,
-    left: -100,
-    width: 340,
-    height: 340,
-    borderRadius: 190,
-  },
-  orbCenterGlow: {
-    position: 'absolute',
-    top: '35%',
-    left: '15%',
-    width: 220,
-    height: 220,
-    borderRadius: 120,
-    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+    bottom: -180,
+    left: -140,
+    width: 440,
+    height: 440,
+    borderRadius: 220,
   },
   glassCard: {
-    borderRadius: 22,
+    borderRadius: 20,
     borderWidth: 1,
     padding: 16,
     overflow: 'hidden',
-    shadowOpacity: 0.24,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 6,
   },
   glassTopHighlight: {
     position: 'absolute',
     top: 0,
-    left: 14,
-    right: 14,
+    left: 16,
+    right: 16,
     height: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.35)',
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
   },
   glowBtn: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: 1,
     paddingVertical: 13,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     overflow: 'hidden',
-    shadowOpacity: 0.45,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 8,
   },
   btnSpecular: {
     position: 'absolute',
     top: 0,
     left: 8,
     right: 8,
-    height: '45%',
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    borderTopLeftRadius: 14,
-    borderTopRightRadius: 14,
+    height: '44%',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderTopLeftRadius: 13,
+    borderTopRightRadius: 13,
   },
   glowBtnText: {
     fontSize: 14,
@@ -396,27 +381,24 @@ const styles = StyleSheet.create({
   syncPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 5,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
   },
   syncDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    shadowOpacity: 0.9,
-    shadowRadius: 6,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   syncPillText: {
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.6,
+    letterSpacing: 0.5,
   },
   dockOuter: {
     paddingHorizontal: 12,
-    paddingBottom: Platform.OS === 'ios' ? 18 : 10,
     paddingTop: 6,
     backgroundColor: 'transparent',
   },
@@ -424,27 +406,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    backgroundColor: 'rgba(10, 18, 36, 0.86)',
-    borderRadius: 24,
+    backgroundColor: 'rgba(8, 15, 30, 0.95)',
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.24)',
-    paddingVertical: 7,
+    borderColor: 'rgba(148, 163, 184, 0.18)',
+    paddingVertical: 6,
     paddingHorizontal: 6,
-    shadowColor: '#0EA5E9',
-    shadowOpacity: 0.22,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: -4 },
-    elevation: 12,
   },
   dockItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 6,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: 'transparent',
-    gap: 2,
+    gap: 3,
   },
   dockLabel: {
     fontSize: 10,
@@ -452,9 +429,9 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
   dockIndicator: {
-    width: 16,
+    width: 14,
     height: 2.5,
     borderRadius: 2,
-    marginTop: 2,
+    marginTop: 1,
   },
 });

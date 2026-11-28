@@ -3134,13 +3134,13 @@ test('mobile-unified-auth-liquid-glass-and-care-signup: validates verify-pin ses
       fullName: 'Ekaette Bassey',
       phone: '+2348091112233',
       email: 'ekaette@example.com',
-      facilityId: 'IGH-EKT',
     }),
   });
   assert.equal(goodReg.status, 201);
   assert.equal(goodReg.body.registered, true);
-  assert.ok(String(goodReg.body.patient?.shid || '').startsWith('SHID-AKS-'));
-  assert.equal(sseEvents.some((e) => e.key === 'care_patient_registered'), true);
+  assert.ok(String(goodReg.body.patient?.careAccountId || '').startsWith('CARE-'));
+  assert.equal(goodReg.body.patient?.hospitalIssued, false);
+  assert.equal(goodReg.body.patient?.shid, undefined);
 
   const MOBILE_ROOT = path.resolve(OS_ROOT, '../clinic/src');
   for (const rel of [
@@ -3196,17 +3196,48 @@ test('mobile-completeness-parity: Care OTP/triage/payment/records, native storag
   assert.equal(otpReq.body.sent, true);
   assert.ok(/^\d{6}$/.test(String(otpReq.body.devPreviewCode || '')));
 
+  const hospitalsMod = loadTsModule('src/app/api/care/hospitals/route.ts', {
+    'next/server': {
+      NextResponse: {
+        json: (body, init) => ({ status: init?.status || 200, body, headers: new Headers(init?.headers || {}) }),
+      },
+    },
+    '../../../../lib/db/postgres': {
+      ensureSchema: async () => {},
+      isPostgresConfigured: () => false,
+      withTenantClient: async () => null,
+    },
+  });
+  const hospRes = await hospitalsMod.GET();
+  assert.equal(hospRes.status, 200);
+  assert.ok(hospRes.body.hospitals.length >= 39);
+  assert.equal(hospRes.body.hospitals.some((h) => h.id === 'GH-IKE'), true);
+  assert.equal(hospRes.body.hospitals.some((h) => h.id === 'UUTH-UYO'), true);
+
   const otpVerify = await careSyncMod.POST({
     json: async () => ({
       action: 'verify_patient_otp',
       identifier: '08091234567',
       code: otpReq.body.devPreviewCode,
-      facilityId: 'IGH-EKT',
     }),
   });
   assert.equal(otpVerify.status, 200);
   assert.equal(otpVerify.body.verified, true);
-  assert.ok(otpVerify.body.patient?.shid);
+  assert.ok(String(otpVerify.body.patient?.careAccountId || '').startsWith('CARE-'));
+  assert.equal(otpVerify.body.patient?.hospitalIssued, false);
+  assert.equal(otpVerify.body.patient?.shid, undefined);
+
+  const linkRes = await careSyncMod.POST({
+    json: async () => ({
+      action: 'link_hospital_shid',
+      shid: 'SHID-AKS-998877',
+      facilityId: 'GH-IKE',
+      careAccountId: otpVerify.body.patient.careAccountId,
+    }),
+  });
+  assert.equal(linkRes.status, 200);
+  assert.equal(linkRes.body.linked, true);
+  assert.equal(linkRes.body.hospitalIssued, true);
 
   const triageRes = await careSyncMod.POST({
     json: async () => ({ action: 'patient_triage', message: 'High fever and severe chills since morning', facilityId: 'IGH-EKT' }),
@@ -3256,9 +3287,37 @@ test('mobile-completeness-parity: Care OTP/triage/payment/records, native storag
 
   const unifiedSrc = fs.readFileSync(path.join(MOBILE_ROOT, 'auth/UnifiedAuthScreen.tsx'), 'utf8');
   assert.ok(unifiedSrc.includes('requestAdminEmailOtp') && unifiedSrc.includes('requestPatientOtp'));
+  assert.ok(unifiedSrc.includes('HospitalDropdown'));
+  assert.equal(unifiedSrc.includes('ariseLogo'), false, 'Top ARISE banner removed from auth screen');
+  assert.equal(unifiedSrc.includes('AKS RBAC'), false, 'AKS RBAC badge removed from auth screen');
+
+  const iconsSrc = fs.readFileSync(path.join(MOBILE_ROOT, 'components/ui/PremiumIcons.tsx'), 'utf8');
+  assert.equal(iconsSrc.includes('⏻'), false, 'Unicode power glyph replaced with crisp RN vector geometry');
+
+  const appSrc = fs.readFileSync(path.join(MOBILE_ROOT, 'App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('SafeAreaProvider'));
+  assert.equal(appSrc.includes('legacyToolSurface'), false, 'All clinical tools must render natively in dark UX');
 
   const patientSrc = fs.readFileSync(path.join(MOBILE_ROOT, 'shells/PatientShell.tsx'), 'utf8');
-  assert.ok(patientSrc.includes('QrMatrix') && patientSrc.includes('sendPatientTriage') && patientSrc.includes('initPatientPayment'));
+  assert.ok(
+    patientSrc.includes('QrMatrix') &&
+      patientSrc.includes('HospitalDropdown') &&
+      patientSrc.includes('linkPatientHospitalShid') &&
+      patientSrc.includes('sendPatientTriage') &&
+      patientSrc.includes('initPatientPayment')
+  );
+
+  for (const rel of [
+    'components/emar/MedicationAdmin.tsx',
+    'components/notes/ProgressNotes.tsx',
+    'components/pharmacy/PrescriptionWriter.tsx',
+    'components/discharge/DischargeADT.tsx',
+    'components/referrals/Referrals.tsx',
+    'components/team-chat/SecureTeamChat.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(MOBILE_ROOT, rel), 'utf8');
+    assert.equal(src.includes('#F0F9FF'), false, `${rel} must use modern dark obsidian surface`);
+  }
 
   const appJson = JSON.parse(fs.readFileSync(path.join(CLINIC_DIR, 'app.json'), 'utf8'));
   assert.equal(appJson.expo?.userInterfaceStyle, 'dark');

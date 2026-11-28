@@ -1,26 +1,30 @@
-import type { Persona } from '../rbac/permissions';
 import type { StaffSession } from '../components/auth/StaffAuthScreen';
 
 export type { StaffSession };
 
-export interface PatientSession {
-  patientId: string;
-  shid?: string;
-  name: string;
+export interface LinkedHospitalInfo {
   facilityId: string;
-  facility: string;
+  facilityName: string;
+  shid: string;
+  linkedAt?: string;
+}
+
+export interface PatientSession {
+  persona: 'patient';
+  patientId: string;
+  careAccountId?: string;
+  name: string;
+  /** Official hospital-issued SHID — only populated if patient has visited/linked a MedCore hospital */
+  shid?: string;
+  hospitalIssued?: boolean;
+  facilityId?: string;
+  facility?: string;
+  linkedHospitals?: LinkedHospitalInfo[];
   phone?: string;
   email?: string;
   emrSynced?: boolean;
-  persona: 'patient';
 }
 
 export type AppSession =
-  | ({ persona: 'staff' } & StaffSession)
+  | (StaffSession & { persona: 'staff' })
   | PatientSession;
-
-export function isStaffSession(s: AppSession): s is StaffSession & { persona: 'staff' } {
-  return s.persona === 'staff';
-}
-
-export type { Persona };

@@ -5,7 +5,7 @@
 
 ## 1. Architecture & Authentication Summary
 
-- **Route Handlers documented:** **73** total (**59** in `apps/os`, **14** in `apps/admin`).
+- **Route Handlers documented:** **74** total (**60** in `apps/os`, **14** in `apps/admin`).
 - **Next.js Server Actions (`"use server"`):** **0** — MedCore OS intentionally executes all mutations through Edge-Middleware-protected `/api/*` Route Handlers rather than implicit React Server Actions, ensuring uniform HttpOnly session validation, rate limiting, facility tenant isolation, and audit logging.
 
 ### Middleware Enforcement (`apps/os/src/middleware.ts`)
@@ -51,8 +51,9 @@
 | `/api/auth/reset-pin` | POST | Public (no session cookie required; rate-limited / route-level token checks) | `action, facilityId, query, badgeId, email, newPin` | 200, 400, 401, 404, 429, 500, 503 | Reset forgotten staff PIN after verified identity check. |
 | `/api/auth/session` | GET, POST, DELETE | Public (no session cookie required; rate-limited / route-level token checks) | `badgeId, id, name, roleKey, role, facilityId` | 200, 400, 429 | Verify, issue (HMAC-SHA256 HttpOnly cookie), or clear staff session token. |
 | `/api/auth/verify-pin` | POST | Public (no session cookie required; rate-limited / route-level token checks) | `facilityId, badgeId, email, pin` | 200, 400, 429, 500, 503 | Authenticate staff badge ID + PIN and issue signed session cookie. |
+| `/api/care/hospitals` | OPTIONS, GET | Public (no session cookie required; rate-limited / route-level token checks) | `—` | 200 | Patient Engagement & Triage endpoint (/api/care/hospitals) |
 | `/api/care/reminders` | GET, POST | Public (no session cookie required; rate-limited / route-level token checks) | `?facilityId, facilityId, patients, reminderIds` | 200, 500 | List or dispatch antenatal, chronic care, and immunization reminders. |
-| `/api/care/sync` | OPTIONS, GET, POST | Public (no session cookie required; rate-limited / route-level token checks) | `?shid, ?phone, ?facilityId, action, identifier, phone, email, shid, facilityId` | 200 | Sync Care patient mobile bookings and SHID/AKSHIA status. |
+| `/api/care/sync` | OPTIONS, GET, POST | Public (no session cookie required; rate-limited / route-level token checks) | `?careAccountId, ?shid, ?phone, ?email, ?facilityId, action, identifier, phone, email, shid, code` | 200 | Sync Care patient mobile bookings and SHID/AKSHIA status. |
 | `/api/cron/daily-ops` | GET, POST | CronBearer (CRON_SECRET) OR Admin SessionCookie | `—` | 200, 401 | Automated daily operations cron (reminders, expiry alerts, Merkle seal). Verified via CRON_SECRET or admin session. |
 | `/api/db/health` | GET | Public (no session cookie required; rate-limited / route-level token checks) | `—` | 200, 500 | PostgreSQL connectivity, auth mode, and schema readiness check. |
 | `/api/dhis2/submit` | POST | SessionCookie (facility-isolated) | `—` | 200, 502, 503 | Export and submit facility DHIS2 aggregate monthly/IDSR report. |

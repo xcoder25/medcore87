@@ -1,37 +1,56 @@
-import React from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import React, { useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { ModuleHeader, ScreenContainer, StatusPill } from '../ui/ClinicalScreenKit';
+import { GlowButton, LiquidGlassCard } from '../ui/LiquidGlass';
+import { C } from '../../theme';
+
 type Props = { onBack?: () => void };
-const C = { primary:'#1E3A8A', teal:'#0D9488', bg:'#F0F9FF', card:'#FFF', text:'#0F172A', muted:'#64748B' };
-export const NursingAssessments: React.FC<Props> = ({ onBack }) => (
-  <ScrollView style={s.wrap} showsVerticalScrollIndicator={false} contentContainerStyle={{paddingBottom:28}}>
-    {onBack && <TouchableOpacity onPress={onBack} style={{marginBottom:10}}><Text style={s.back}>← Back</Text></TouchableOpacity>}
-    <Text style={s.pageTitle}>Nursing Assessments</Text><Text style={s.pageSub}>Pain · Fall risk · Pressure ulcer · NEWS2 · I&O</Text>
-    {[
-      { title:'Pain Assessment', patient:'Robert Chen · 4B', score:'6/10', time:'11:15', color:'#FEE2E2' },
-      { title:'Fall Risk', patient:'Margaret Taylor · 5A', score:'High', time:'08:00', color:'#FEF3C7' },
-      { title:'Pressure Ulcer Risk (Waterlow)', patient:'Margaret Taylor · 5A', score:'14 (At Risk)', time:'08:00', color:'#FEF3C7' },
-      { title:'NEWS2 Full Chart', patient:'Robert Chen · 4B', score:'5 (Elevated)', time:'11:00', color:'#FEE2E2' },
-      { title:'Intake & Output (24h)', patient:'Margaret Taylor · 5A', score:'In 1.2L / Out 2.8L', time:'Today', color:'#D1FAE5' },
-      { title:'Wound Assessment', patient:'Aisha Okonkwo · 6C', score:'Clean, healing well', time:'09:30', color:'#D1FAE5' },
-    ].map((a,i)=>(
-      <TouchableOpacity key={i} style={s.card} activeOpacity={0.85}>
-        <View style={[s.dot,{backgroundColor:a.color}]} />
-        <View style={{flex:1}}>
-          <Text style={s.title}>{a.title}</Text>
-          <Text style={s.patient}>{a.patient}</Text>
-          <Text style={s.score}>{a.score}</Text>
-        </View>
-        <Text style={s.time}>{a.time}</Text>
-      </TouchableOpacity>
-    ))}
-    <TouchableOpacity style={s.btn}><Text style={s.btnText}>+ New Assessment</Text></TouchableOpacity>
-  </ScrollView>
-);
-const s = StyleSheet.create({
-  wrap:{flex:1,backgroundColor:C.bg,paddingHorizontal:16,paddingTop:16}, back:{fontSize:14,color:C.teal,fontWeight:'600'},
-  pageTitle:{fontSize:20,fontWeight:'800',color:C.text}, pageSub:{fontSize:13,color:C.muted,marginBottom:16,marginTop:2},
-  card:{flexDirection:'row',alignItems:'center',backgroundColor:C.card,borderRadius:16,padding:14,marginBottom:10,shadowColor:'#0F172A',shadowOpacity:0.05,shadowRadius:8,shadowOffset:{width:0,height:2},elevation:2},
-  dot:{width:10,height:10,borderRadius:5,marginRight:12}, title:{fontSize:14,fontWeight:'700',color:C.text}, patient:{fontSize:12,color:C.muted,marginTop:2},
-  score:{fontSize:13,fontWeight:'600',color:'#334155',marginTop:2}, time:{fontSize:11,color:C.muted},
-  btn:{marginTop:8,backgroundColor:C.primary,borderRadius:12,paddingVertical:14,alignItems:'center'}, btnText:{color:'#FFF',fontWeight:'700',fontSize:14},
+
+const INITIAL_ASSESS = [
+  { id: '1', patient: 'Robert Chen · Bed 4B', tool: 'Morse Fall Risk', score: 'High (65)', status: 'Due Q4H', checked: false },
+  { id: '2', patient: 'Margaret Taylor · Bed 5A', tool: 'Strict I&O Fluid Balance', score: '+420 mL net', status: 'Recorded', checked: true },
+  { id: '3', patient: 'Aisha Okonkwo · Bed 6C', tool: 'Braden Pressure & Wound', score: 'Low Risk (19)', status: 'Due', checked: false },
+];
+
+export const NursingAssessments: React.FC<Props> = ({ onBack }) => {
+  const [items, setItems] = useState(INITIAL_ASSESS);
+
+  return (
+    <ScreenContainer>
+      <ModuleHeader
+        title="Nursing Assessments"
+        subtitle="Fall risk · Fluid I&O · Pain & skin integrity"
+        icon="stethoscope"
+        glowColor={C.glowEmerald}
+        onBack={onBack}
+      />
+      {items.map((a) => (
+        <LiquidGlassCard key={a.id} glowColor={a.checked ? C.glowEmerald : C.glowAmber} style={{ marginBottom: 10 }}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.patient}>{a.patient}</Text>
+            <StatusPill label={a.checked ? 'SIGNED' : a.status.toUpperCase()} tone={a.checked ? 'emerald' : 'amber'} />
+          </View>
+          <Text style={styles.tool}>{a.tool}</Text>
+          <Text style={styles.score}>Result: {a.score}</Text>
+          {!a.checked && (
+            <View style={{ marginTop: 10 }}>
+              <GlowButton
+                label="Sign Assessment"
+                icon="check"
+                variant="emerald"
+                onPress={() => setItems((p) => p.map((x) => (x.id === a.id ? { ...x, checked: true } : x)))}
+              />
+            </View>
+          )}
+        </LiquidGlassCard>
+      ))}
+    </ScreenContainer>
+  );
+};
+
+const styles = StyleSheet.create({
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 },
+  patient: { color: '#7DD3FC', fontSize: 12.5, fontWeight: '800', flex: 1 },
+  tool: { color: '#F8FAFC', fontSize: 15, fontWeight: '800' },
+  score: { color: '#CBD5E1', fontSize: 12.5, marginTop: 3 },
 });

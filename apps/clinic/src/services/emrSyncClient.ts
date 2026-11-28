@@ -81,6 +81,18 @@ export interface EmrVerifiedStaff {
   email?: string;
 }
 
+export async function fetchEmrHospitalsList() {
+  const base = getEmrBaseUrl();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/care/hospitals`);
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; hospitals?: any[] };
+    return res.ok && json.ok && Array.isArray(json.hospitals) ? json.hospitals : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyEmrStaffLogin(params: {
   facilityId: string;
   identifier: string;
@@ -170,9 +182,7 @@ export async function requestAdminEmailOtp(params: {
   error?: string;
 }> {
   const base = getEmrBaseUrl();
-  if (!base) {
-    return { ok: false, sent: false, error: 'EMR server offline.' };
-  }
+  if (!base) return { ok: false, sent: false, error: 'EMR server offline.' };
   try {
     const res = await fetch(`${base}/api/auth/mfa`, {
       method: 'POST',
@@ -238,9 +248,7 @@ export async function verifyAdminOfflineCode(params: {
   code: string;
 }): Promise<{ ok: boolean; verified: boolean; mfaToken?: string; error?: string }> {
   const base = getEmrBaseUrl();
-  if (!base) {
-    return { ok: true, verified: params.code.trim().length === 6 };
-  }
+  if (!base) return { ok: true, verified: params.code.trim().length === 6 };
   try {
     const res = await fetch(`${base}/api/auth/mfa`, {
       method: 'POST',
@@ -314,9 +322,7 @@ export async function enrolEmrStaff(
         error?: string;
         message?: string;
       };
-      if (res.ok && (json.success || json.ok)) {
-        return { ok: true, synced: true };
-      }
+      if (res.ok && (json.success || json.ok)) return { ok: true, synced: true };
       if (res.status >= 400 && res.status < 500) {
         return { ok: false, synced: false, error: json.message || json.error || `Rejected (${res.status})` };
       }
@@ -411,7 +417,7 @@ export async function submitClinicalOrder(
         }),
       });
     } catch {
-      /* optional notification */
+      /* optional */
     }
   }
   return { ok: saved.ok, synced: saved.synced };
@@ -511,13 +517,11 @@ export function subscribeEmrFacilityStream(
   const base = getEmrBaseUrl();
   if (!base || !sessionToken) {
     onStatus('offline');
-    return () => {};
+    return () => { };
   }
 
   onStatus('syncing');
-  const timer = setInterval(() => {
-    onUpdate();
-  }, 15_000);
+  const timer = setInterval(() => onUpdate(), 15_000);
 
   let es: EventSource | null = null;
   if (typeof EventSource !== 'undefined') {
@@ -550,20 +554,29 @@ export async function registerPatientWithEmr(params: {
   fullName: string;
   phone?: string;
   email?: string;
-  facilityId: string;
-  facilityName: string;
 }): Promise<{
   ok: boolean;
   emrSynced: boolean;
+  careAccountId: string;
   patientId: string;
-  shid: string;
+  shid?: string;
+  hospitalIssued: boolean;
+  facilityId?: string;
+  facilityName?: string;
+  linkedHospitals?: any[];
   error?: string;
 }> {
   const base = getEmrBaseUrl();
-  const fallbackId = `PAT-${params.facilityId.slice(-3)}-${Date.now().toString(36).toUpperCase()}`;
-  const fallbackShid = `SHID-AKS-${Date.now().toString().slice(-6)}`;
+  const fallbackId = `CARE-${Date.now().toString(36).toUpperCase()}`;
   if (!base) {
-    return { ok: true, emrSynced: false, patientId: fallbackId, shid: fallbackShid };
+    return {
+      ok: true,
+      emrSynced: false,
+      careAccountId: fallbackId,
+      patientId: fallbackId,
+      hospitalIssued: false,
+      linkedHospitals: [],
+    };
   }
   try {
     const res = await fetch(`${base}/api/care/sync`, {
@@ -574,41 +587,52 @@ export async function registerPatientWithEmr(params: {
         fullName: params.fullName,
         phone: params.phone,
         email: params.email,
-        facilityId: params.facilityId,
-        facilityName: params.facilityName,
       }),
     });
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      patient?: { patientId: string; shid: string };
-      error?: string;
-    };
+    const json = (await res.json().catch(() => ({}))) as any;
     if (!res.ok || !json.ok || !json.patient) {
       if (res.status >= 400 && res.status < 500) {
         return {
           ok: false,
           emrSynced: false,
+          careAccountId: fallbackId,
           patientId: fallbackId,
-          shid: fallbackShid,
-          error: json.error || 'Could not complete sign-up.',
+          hospitalIssued: false,
+          error: json.error || 'Could not create personal account.',
         };
       }
-      return { ok: true, emrSynced: false, patientId: fallbackId, shid: fallbackShid };
+      return {
+        ok: true,
+        emrSynced: false,
+        careAccountId: fallbackId,
+        patientId: fallbackId,
+        hospitalIssued: false,
+      };
     }
     return {
       ok: true,
       emrSynced: true,
+      careAccountId: json.patient.careAccountId || json.patient.patientId,
       patientId: json.patient.patientId,
       shid: json.patient.shid,
+      hospitalIssued: Boolean(json.patient.hospitalIssued),
+      facilityId: json.patient.facilityId,
+      facilityName: json.patient.facilityName,
+      linkedHospitals: Array.isArray(json.patient.linkedHospitals) ? json.patient.linkedHospitals : [],
     };
   } catch {
-    return { ok: true, emrSynced: false, patientId: fallbackId, shid: fallbackShid };
+    return {
+      ok: true,
+      emrSynced: false,
+      careAccountId: fallbackId,
+      patientId: fallbackId,
+      hospitalIssued: false,
+    };
   }
 }
 
 export async function requestPatientOtp(params: {
   identifier: string;
-  facilityId: string;
 }): Promise<{ ok: boolean; maskedTarget?: string; devPreviewCode?: string; error?: string }> {
   const base = getEmrBaseUrl();
   if (!base) return { ok: false, error: 'EMR server not configured.' };
@@ -616,7 +640,7 @@ export async function requestPatientOtp(params: {
     const res = await fetch(`${base}/api/care/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'request_patient_otp', ...params }),
+      body: JSON.stringify({ action: 'request_patient_otp', identifier: params.identifier }),
     });
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -638,19 +662,20 @@ export async function requestPatientOtp(params: {
 export async function verifyPatientOtp(params: {
   identifier: string;
   code: string;
-  facilityId: string;
-  facilityName: string;
 }): Promise<{
   ok: boolean;
   verified: boolean;
   patient?: {
+    careAccountId: string;
     patientId: string;
-    shid: string;
+    shid?: string;
+    hospitalIssued: boolean;
     fullName: string;
     phone?: string;
     email?: string;
-    facilityId: string;
-    facilityName: string;
+    facilityId?: string;
+    facilityName?: string;
+    linkedHospitals?: any[];
   };
   error?: string;
 }> {
@@ -674,33 +699,85 @@ export async function verifyPatientOtp(params: {
   }
 }
 
+export async function linkPatientHospitalShid(params: {
+  shid: string;
+  facilityId: string;
+  facilityName?: string;
+  careAccountId?: string;
+  phone?: string;
+  email?: string;
+  patientName?: string;
+}): Promise<{
+  ok: boolean;
+  linked: boolean;
+  shid?: string;
+  facilityId?: string;
+  facilityName?: string;
+  linkedHospitals?: any[];
+  error?: string;
+}> {
+  const base = getEmrBaseUrl();
+  if (!base) {
+    return { ok: false, linked: false, error: 'Connect to EMR server to verify and link SHID.' };
+  }
+  try {
+    const res = await fetch(`${base}/api/care/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'link_hospital_shid', ...params }),
+    });
+    const json = (await res.json().catch(() => ({}))) as any;
+    return {
+      ok: Boolean(res.ok && json.ok),
+      linked: Boolean(json.linked),
+      shid: json.shid,
+      facilityId: json.facilityId,
+      facilityName: json.facilityName,
+      linkedHospitals: Array.isArray(json.linkedHospitals) ? json.linkedHospitals : [],
+      error: json.error,
+    };
+  } catch {
+    return { ok: false, linked: false, error: 'Network error linking SHID.' };
+  }
+}
+
 export async function fetchPatientCareSync(params: {
+  careAccountId?: string;
   shid?: string;
   phone?: string;
-  facilityId: string;
+  email?: string;
+  facilityId?: string;
 }) {
   const emptyRecords = { labs: [] as any[], prescriptions: [] as any[], vitals: [] as any[], summaries: [] as any[] };
   const base = getEmrBaseUrl();
-  if (!base || (!params.shid && !params.phone)) {
-    return { ok: false, appointments: [] as any[], reminders: [] as any[], akshiaCoverage: null as any, records: emptyRecords, bills: [] as any[] };
+  if (!base || (!params.shid && !params.phone && !params.email && !params.careAccountId)) {
+    return {
+      ok: false,
+      hospitalIssued: false,
+      shid: undefined as string | undefined,
+      linkedHospitals: [] as any[],
+      appointments: [] as any[],
+      reminders: [] as any[],
+      akshiaCoverage: null as any,
+      records: emptyRecords,
+      bills: [] as any[],
+    };
   }
   try {
     const q = new URLSearchParams({
-      facilityId: params.facilityId,
+      ...(params.facilityId ? { facilityId: params.facilityId } : {}),
+      ...(params.careAccountId ? { careAccountId: params.careAccountId } : {}),
       ...(params.shid ? { shid: params.shid } : {}),
       ...(params.phone ? { phone: params.phone } : {}),
+      ...(params.email ? { email: params.email } : {}),
     });
     const res = await fetch(`${base}/api/care/sync?${q.toString()}`);
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      appointments?: any[];
-      reminders?: any[];
-      akshiaCoverage?: any;
-      records?: typeof emptyRecords;
-      bills?: any[];
-    };
+    const json = (await res.json().catch(() => ({}))) as any;
     return {
       ok: Boolean(res.ok && json.ok),
+      hospitalIssued: Boolean(json.hospitalIssued),
+      shid: json.shid as string | undefined,
+      linkedHospitals: Array.isArray(json.linkedHospitals) ? json.linkedHospitals : [],
       appointments: Array.isArray(json.appointments) ? json.appointments : [],
       reminders: Array.isArray(json.reminders) ? json.reminders : [],
       akshiaCoverage: json.akshiaCoverage || null,
@@ -708,12 +785,22 @@ export async function fetchPatientCareSync(params: {
       bills: Array.isArray(json.bills) ? json.bills : [],
     };
   } catch {
-    return { ok: false, appointments: [] as any[], reminders: [] as any[], akshiaCoverage: null as any, records: emptyRecords, bills: [] as any[] };
+    return {
+      ok: false,
+      hospitalIssued: false,
+      shid: undefined as string | undefined,
+      linkedHospitals: [] as any[],
+      appointments: [] as any[],
+      reminders: [] as any[],
+      akshiaCoverage: null as any,
+      records: emptyRecords,
+      bills: [] as any[],
+    };
   }
 }
 
 export async function sendPatientTriage(params: {
-  facilityId: string;
+  facilityId?: string;
   message: string;
   patientName?: string;
   shid?: string;
@@ -731,7 +818,7 @@ export async function sendPatientTriage(params: {
     return {
       ok: true,
       urgency: 'routine',
-      reply: 'Offline mode: please monitor symptoms closely. Visit the nearest hospital emergency unit immediately if chest pain, difficulty breathing, severe bleeding, or high fever develops.',
+      reply: 'Offline mode: monitor symptoms closely and seek immediate emergency hospital care if severe pain, breathlessness, bleeding, or persistent high fever develops.',
       recommendedDepartment: 'General Outpatient (GOPD)',
     };
   }

@@ -5,7 +5,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -14,12 +13,16 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import type { Persona } from '../rbac/permissions';
 import type { PatientSession, StaffSession } from './sessionTypes';
+import { CLINICAL_ROLES } from '../components/auth/StaffAuthScreen';
 import {
-  AKWA_IBOM_HOSPITALS,
-  CLINICAL_ROLES,
-} from '../components/auth/StaffAuthScreen';
+  EMR_HOSPITALS,
+  fetchEmrHospitals,
+  type EmrHospital,
+} from '../data/emrHospitals';
+import { HospitalDropdown } from '../components/ui/HospitalDropdown';
 import {
   AmbientGlowBackdrop,
   GlowButton,
@@ -32,7 +35,6 @@ import {
   registerPatientWithEmr,
   requestAdminEmailOtp,
   requestPatientOtp,
-  setEmrBaseUrl,
   verifyAdminEmailOtp,
   verifyAdminOfflineCode,
   verifyEmrStaffLogin,
@@ -40,17 +42,11 @@ import {
 } from '../services/emrSyncClient';
 
 const clinicLogo = require('../assets/logo.png');
-const ariseLogo = require('../assets/arise_logo.png');
 
 interface UnifiedAuthScreenProps {
   onStaffLogin: (session: StaffSession) => void;
   onPatientAuth: (session: PatientSession) => void;
 }
-
-const MOBILE_HOSPITALS = [
-  { id: 'IGH-EKT', name: 'Immanuel General Hospital, Eket', short: 'IGH Eket' },
-  ...AKWA_IBOM_HOSPITALS.filter((h) => h.id !== 'IGH-EKT'),
-];
 
 export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
   onStaffLogin,
@@ -58,9 +54,8 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 }) => {
   const [persona, setPersona] = useState<Persona>('staff');
   const [patientMode, setPatientMode] = useState<'login' | 'signup'>('login');
-  const [hospitalIdx, setHospitalIdx] = useState(0);
-  const [showServerCfg, setShowServerCfg] = useState(false);
-  const [emrUrlInput, setEmrUrlInput] = useState(() => getEmrBaseUrl());
+  const [hospitals, setHospitals] = useState<EmrHospital[]>(EMR_HOSPITALS);
+  const [selectedHospitalId, setSelectedHospitalId] = useState<string>(EMR_HOSPITALS[0].id);
 
   // Staff / Facility Admin EMR credentials
   const [identifier, setIdentifier] = useState('');
@@ -69,20 +64,20 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
   const [offlineRoleIdx, setOfflineRoleIdx] = useState(0);
   const [offerOfflineFallback, setOfferOfflineFallback] = useState(false);
 
-  // Patient sign-in / sign-up fields
-  const [patName, setPatName] = useState('');
-  const [patCardOrPhone, setPatCardOrPhone] = useState('');
-  const [patEmail, setPatEmail] = useState('');
-  const [patOtpSent, setPatOtpSent] = useState(false);
-  const [patOtpCode, setPatOtpCode] = useState('');
-  const [patOtpPreview, setPatOtpPreview] = useState<string | null>(null);
-
   // Admin 2FA state
   const [pendingAdminSession, setPendingAdminSession] = useState<StaffSession | null>(null);
   const [adminMfaTab, setAdminMfaTab] = useState<'email_otp' | 'offline_code'>('email_otp');
   const [adminOtpInput, setAdminOtpInput] = useState('');
   const [adminOtpMasked, setAdminOtpMasked] = useState<string | null>(null);
   const [adminOtpPreview, setAdminOtpPreview] = useState<string | null>(null);
+
+  // Patient sign-in / personal registration (strictly independent of hospital facility)
+  const [patName, setPatName] = useState('');
+  const [patContactOrId, setPatContactOrId] = useState('');
+  const [patEmail, setPatEmail] = useState('');
+  const [patOtpSent, setPatOtpSent] = useState(false);
+  const [patOtpCode, setPatOtpCode] = useState('');
+  const [patOtpPreview, setPatOtpPreview] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -91,9 +86,15 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
   const heroFloat = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    void fetchEmrHospitals().then((list) => {
+      if (list && list.length > 0) setHospitals(list);
+    });
+  }, []);
+
+  useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(heroFloat, { toValue: -5, duration: 2400, useNativeDriver: true }),
+        Animated.timing(heroFloat, { toValue: -4, duration: 2400, useNativeDriver: true }),
         Animated.timing(heroFloat, { toValue: 0, duration: 2400, useNativeDriver: true }),
       ])
     );
@@ -101,17 +102,8 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     return () => loop.stop();
   }, [heroFloat]);
 
-  const hospital = MOBILE_HOSPITALS[hospitalIdx] || MOBILE_HOSPITALS[0];
-
-  const handleSaveServerUrl = () => {
-    setEmrBaseUrl(emrUrlInput);
-    setShowServerCfg(false);
-    setInfoMsg(
-      emrUrlInput.trim()
-        ? `Connected EMR endpoint: ${emrUrlInput.trim()}`
-        : 'EMR endpoint cleared (using device default).'
-    );
-  };
+  const hospital =
+    hospitals.find((h) => h.id.toUpperCase() === selectedHospitalId.toUpperCase()) || hospitals[0];
 
   const handleStaffSignIn = async () => {
     setErrorMsg(null);
@@ -121,7 +113,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     const cleanId = identifier.trim();
     const cleanPin = pin.trim();
     if (!cleanId) {
-      setErrorMsg('Enter your MedCore OS Badge ID (e.g. IGH-ADM-01) or work email.');
+      setErrorMsg('Enter your MedCore OS Badge ID or work email.');
       return;
     }
     if (cleanPin.length < 6) {
@@ -139,6 +131,9 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 
       if (res.verified && res.staff) {
         const s = res.staff;
+        const resolvedFac =
+          hospitals.find((h) => h.id.toUpperCase() === String(s.facilityId || '').toUpperCase()) ||
+          hospital;
         const staffSession: StaffSession = {
           staffId: s.badgeId,
           name: s.name,
@@ -146,8 +141,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
           roleKey: s.roleKey,
           title: s.title,
           facilityId: s.facilityId || hospital.id,
-          facility:
-            MOBILE_HOSPITALS.find((h) => h.id === s.facilityId)?.name || hospital.name,
+          facility: resolvedFac.name,
           department: s.department || 'Clinical Operations',
           email: s.email,
           clearanceLevel: s.clearanceLevel,
@@ -176,7 +170,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
           setAdminOtpPreview(otpRes.devPreviewCode || null);
           setInfoMsg(
             otpRes.ok
-              ? `Admin 2FA: Verification code sent to ${otpRes.maskedEmail || 'your staff email'}.`
+              ? `Admin 2FA code sent to ${otpRes.maskedEmail || 'your work email'}.`
               : `${otpRes.error || 'Email delivery unavailable'} — use Offline Admin Code tab.`
           );
           if (!otpRes.ok) setAdminMfaTab('offline_code');
@@ -189,13 +183,41 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 
       if (res.networkOffline) {
         setOfferOfflineFallback(true);
-        setErrorMsg(
-          `${res.error || 'EMR server unreachable.'} Configure the EMR URL above or enter Offline Field Shift below.`
-        );
+        setErrorMsg(`${res.error || 'EMR server unreachable.'} You may continue in Offline Field Shift below.`);
         return;
       }
 
       setErrorMsg(res.error || 'Invalid MedCore EMR Staff ID / Email or PIN.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyAdmin2fa = async () => {
+    if (!pendingAdminSession) return;
+    setErrorMsg(null);
+    const clean = adminOtpInput.replace(/\D/g, '').trim();
+    if (clean.length !== 6) {
+      setErrorMsg('Enter the 6-digit verification code.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const verifier = adminMfaTab === 'email_otp' ? verifyAdminEmailOtp : verifyAdminOfflineCode;
+      const res = await verifier({
+        facilityId: pendingAdminSession.facilityId,
+        badgeId: pendingAdminSession.staffId,
+        code: clean,
+      });
+      if (!res.verified) {
+        setErrorMsg(res.error || 'Invalid 2FA verification code.');
+        return;
+      }
+      const verifiedSession = pendingAdminSession;
+      setPendingAdminSession(null);
+      setAdminOtpInput('');
+      setAdminOtpPreview(null);
+      onStaffLogin(verifiedSession);
     } finally {
       setLoading(false);
     }
@@ -221,74 +243,44 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     });
   };
 
-  const handleVerifyAdmin2fa = async () => {
-    if (!pendingAdminSession) return;
-    setErrorMsg(null);
-    const clean = adminOtpInput.replace(/\D/g, '').trim();
-    if (clean.length !== 6) {
-      setErrorMsg('Enter the 6-digit verification code.');
-      return;
-    }
-    setLoading(true);
-    try {
-      const verifier =
-        adminMfaTab === 'email_otp' ? verifyAdminEmailOtp : verifyAdminOfflineCode;
-      const res = await verifier({
-        facilityId: pendingAdminSession.facilityId,
-        badgeId: pendingAdminSession.staffId,
-        code: clean,
-      });
-      if (!res.verified) {
-        setErrorMsg(res.error || 'Invalid 2FA verification code.');
-        return;
-      }
-      const verifiedSession = pendingAdminSession;
-      setPendingAdminSession(null);
-      setAdminOtpInput('');
-      setAdminOtpPreview(null);
-      onStaffLogin(verifiedSession);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handlePatientSubmit = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
     const cleanName = patName.trim();
-    const cleanCardOrPhone = patCardOrPhone.trim();
+    const cleanContact = patContactOrId.trim();
     const cleanEmail = patEmail.trim().toLowerCase();
 
     if (patientMode === 'signup') {
       if (cleanName.length < 2) {
-        setErrorMsg('Please enter your full name to create your patient account.');
+        setErrorMsg('Please enter your full name to create your personal Care account.');
         return;
       }
-      if (cleanCardOrPhone.replace(/\D/g, '').length < 7 && !cleanEmail.includes('@')) {
-        setErrorMsg('Enter a valid phone number or email address for appointment sync.');
+      if (cleanContact.replace(/\D/g, '').length < 7 && !cleanEmail.includes('@')) {
+        setErrorMsg('Enter a valid phone number or email address.');
         return;
       }
       setLoading(true);
       try {
         const reg = await registerPatientWithEmr({
           fullName: cleanName,
-          phone: cleanCardOrPhone.replace(/\D/g, '').length >= 7 ? cleanCardOrPhone : undefined,
+          phone: cleanContact.replace(/\D/g, '').length >= 7 ? cleanContact : undefined,
           email: cleanEmail || undefined,
-          facilityId: hospital.id,
-          facilityName: hospital.name,
         });
         if (!reg.ok) {
-          setErrorMsg(reg.error || 'Could not create patient account.');
+          setErrorMsg(reg.error || 'Could not create personal Care account.');
           return;
         }
         onPatientAuth({
           persona: 'patient',
           patientId: reg.patientId,
+          careAccountId: reg.careAccountId,
           shid: reg.shid,
+          hospitalIssued: reg.hospitalIssued,
           name: cleanName,
-          facilityId: hospital.id,
-          facility: hospital.name,
-          phone: cleanCardOrPhone || undefined,
+          facilityId: reg.facilityId,
+          facility: reg.facilityName,
+          linkedHospitals: reg.linkedHospitals,
+          phone: cleanContact || undefined,
           email: cleanEmail || undefined,
           emrSynced: reg.emrSynced,
         });
@@ -298,9 +290,9 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
       }
     }
 
-    // Patient Sign In with EMR OTP Verification
-    if (!cleanCardOrPhone && cleanName.length < 2) {
-      setErrorMsg('Enter your Patient ID / SHID or phone number to sign in.');
+    // Patient Sign In with Care OTP Verification (no hospital required upfront)
+    if (!cleanContact) {
+      setErrorMsg('Enter your registered phone number, email, or hospital-issued SHID.');
       return;
     }
 
@@ -308,15 +300,12 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     if (base && !patOtpSent) {
       setLoading(true);
       try {
-        const otpRes = await requestPatientOtp({
-          identifier: cleanCardOrPhone || cleanName,
-          facilityId: hospital.id,
-        });
+        const otpRes = await requestPatientOtp({ identifier: cleanContact });
         if (otpRes.ok) {
           setPatOtpSent(true);
           setPatOtpCode('');
           setPatOtpPreview(otpRes.devPreviewCode || null);
-          setInfoMsg(`6-digit Care OTP sent to ${otpRes.maskedTarget || cleanCardOrPhone}.`);
+          setInfoMsg(`6-digit Care OTP sent to ${otpRes.maskedTarget || cleanContact}.`);
           return;
         }
       } finally {
@@ -332,10 +321,8 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
       setLoading(true);
       try {
         const verifyRes = await verifyPatientOtp({
-          identifier: cleanCardOrPhone || cleanName,
+          identifier: cleanContact,
           code: patOtpCode.trim(),
-          facilityId: hospital.id,
-          facilityName: hospital.name,
         });
         if (!verifyRes.verified || !verifyRes.patient) {
           setErrorMsg(verifyRes.error || 'Invalid Patient Care OTP.');
@@ -345,10 +332,13 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
         onPatientAuth({
           persona: 'patient',
           patientId: p.patientId,
+          careAccountId: p.careAccountId,
           shid: p.shid,
-          name: cleanName || p.fullName,
-          facilityId: p.facilityId || hospital.id,
-          facility: p.facilityName || hospital.name,
+          hospitalIssued: p.hospitalIssued,
+          name: p.fullName || 'Care Member',
+          facilityId: p.facilityId,
+          facility: p.facilityName,
+          linkedHospitals: p.linkedHospitals,
           phone: p.phone,
           email: p.email,
           emrSynced: true,
@@ -358,20 +348,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
         setLoading(false);
       }
     }
-
-    const isPhone = /^\+?[0-9\s-]{7,}$/.test(cleanCardOrPhone);
-    onPatientAuth({
-      persona: 'patient',
-      patientId: isPhone
-        ? `PAT-${hospital.id.slice(-3)}-${cleanCardOrPhone.replace(/\D/g, '').slice(-5)}`
-        : cleanCardOrPhone.toUpperCase() || `PAT-${hospital.id.slice(-3)}-001`,
-      shid: cleanCardOrPhone.toUpperCase().startsWith('SHID') ? cleanCardOrPhone.toUpperCase() : undefined,
-      name: cleanName || 'Patient Portal Member',
-      facilityId: hospital.id,
-      facility: hospital.name,
-      phone: isPhone ? cleanCardOrPhone : undefined,
-      emrSynced: Boolean(base),
-    });
   };
 
   return (
@@ -379,7 +355,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
       <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
       <AmbientGlowBackdrop variant={persona === 'patient' ? 'care' : 'auth'} />
 
-      <SafeAreaView style={styles.safe}>
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={{ flex: 1 }}
@@ -389,62 +365,18 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.scroll}
           >
-            {/* Top Bar */}
-            <View style={styles.topBar}>
-              <Image source={ariseLogo} style={styles.ariseLogo} resizeMode="contain" />
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                {persona === 'staff' && (
-                  <Pressable
-                    onPress={() => setShowServerCfg((v) => !v)}
-                    style={styles.iconPill}
-                  >
-                    <MedIcon name="settings" size={14} color="#7DD3FC" badge={false} />
-                    <Text style={styles.iconPillText}>EMR Sync</Text>
-                  </Pressable>
-                )}
-                <View style={styles.stateBadge}>
-                  <Text style={styles.stateBadgeText}>AKS RBAC</Text>
-                </View>
-              </View>
-            </View>
-
-            {/* Server URL Configuration Drawer */}
-            {persona === 'staff' && showServerCfg && (
-              <LiquidGlassCard glowColor={C.glowCyan} style={{ marginBottom: 14 }}>
-                <Text style={styles.cardHeading}>MedCore OS EMR Endpoint</Text>
-                <Text style={styles.cardHint}>
-                  Point mobile directly at your MedCore OS server (Cloud URL or Hospital LAN IP) for live authentication &amp; sync.
-                </Text>
-                <TextInput
-                  style={styles.glassInput}
-                  value={emrUrlInput}
-                  onChangeText={setEmrUrlInput}
-                  placeholder="https://your-medcore-os.vercel.app or http://localhost:3003"
-                  placeholderTextColor="#64748B"
-                  autoCapitalize="none"
-                />
-                <GlowButton
-                  label="Save EMR Endpoint"
-                  icon="sync"
-                  variant="primary"
-                  onPress={handleSaveServerUrl}
-                />
-              </LiquidGlassCard>
-            )}
-
-            {/* Liquid Hero Emblem */}
+            {/* Clean Minimal Hero — Zero Clutter Above */}
             <Animated.View style={[styles.heroBlock, { transform: [{ translateY: heroFloat }] }]}>
               <View style={styles.emblemOuter}>
-                <View style={styles.emblemRim} />
                 <Image source={clinicLogo} style={styles.logoImg} resizeMode="contain" />
               </View>
               <Text style={styles.brandTitle}>MedCore Mobile</Text>
               <Text style={styles.brandSub}>
-                Unified RBAC Clinical &amp; Patient Portal · Synced with MedCore EMR
+                Unified RBAC Clinical &amp; Personal Care Portal
               </Text>
             </Animated.View>
 
-            {/* Persona Segmented Switcher */}
+            {/* Persona Segmented Switcher & Auth Card */}
             <LiquidGlassCard
               glowColor={persona === 'staff' ? C.glowBlue : C.glowEmerald}
               intensity="strong"
@@ -466,13 +398,8 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     color={persona === 'staff' ? '#FFFFFF' : '#94A3B8'}
                     badge={false}
                   />
-                  <Text
-                    style={[
-                      styles.personaTabText,
-                      persona === 'staff' && { color: '#FFFFFF' },
-                    ]}
-                  >
-                    Staff &amp; Admin (EMR)
+                  <Text style={[styles.personaTabText, persona === 'staff' && { color: '#FFFFFF' }]}>
+                    Staff &amp; Admin
                   </Text>
                 </Pressable>
 
@@ -490,49 +417,11 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     color={persona === 'patient' ? '#FFFFFF' : '#94A3B8'}
                     badge={false}
                   />
-                  <Text
-                    style={[
-                      styles.personaTabText,
-                      persona === 'patient' && { color: '#FFFFFF' },
-                    ]}
-                  >
-                    Patient Portal
+                  <Text style={[styles.personaTabText, persona === 'patient' && { color: '#FFFFFF' }]}>
+                    Patient Care
                   </Text>
                 </Pressable>
               </View>
-
-              {/* Facility Picker */}
-              <Text style={styles.label}>HOSPITAL FACILITY</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginBottom: 14 }}
-              >
-                {MOBILE_HOSPITALS.map((h, i) => {
-                  const sel = i === hospitalIdx;
-                  return (
-                    <TouchableOpacity
-                      key={h.id}
-                      onPress={() => setHospitalIdx(i)}
-                      style={[
-                        styles.facChip,
-                        sel && {
-                          backgroundColor:
-                            persona === 'staff'
-                              ? 'rgba(56, 189, 248, 0.22)'
-                              : 'rgba(16, 185, 129, 0.22)',
-                          borderColor: persona === 'staff' ? C.glowBlue : C.glowEmerald,
-                        },
-                      ]}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={[styles.facChipText, sel && { color: '#FFFFFF' }]}>
-                        {h.short}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
 
               {errorMsg && (
                 <View style={styles.errBox}>
@@ -548,10 +437,18 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
               {/* STAFF & ADMIN EMR SIGN IN */}
               {persona === 'staff' ? (
                 <View>
+                  <HospitalDropdown
+                    hospitals={hospitals}
+                    selectedId={selectedHospitalId}
+                    onSelect={(h) => setSelectedHospitalId(h.id)}
+                    label={`HOSPITAL FACILITY (${hospitals.length} EMR SITES)`}
+                    accentColor={C.glowBlue}
+                  />
+
                   <View style={styles.boundaryNotice}>
                     <MedIcon name="lock" size={14} color="#7DD3FC" badge={false} />
                     <Text style={styles.boundaryText}>
-                      Sign in with your MedCore OS EMR Badge ID / Email &amp; PIN. Admin accounts can enrol staff for their facility; high-privilege audit &amp; treasury controls remain Desktop EMR Only.
+                      Sign in with your MedCore OS EMR Badge ID / Email &amp; PIN. Admin accounts can enrol staff for their hospital; treasury &amp; audit policies remain Desktop EMR Only.
                     </Text>
                   </View>
 
@@ -560,7 +457,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     style={styles.glassInput}
                     value={identifier}
                     onChangeText={setIdentifier}
-                    placeholder="e.g. IGH-ADM-01 or doctor@hospital.aks.gov.ng"
+                    placeholder="e.g. GH-IKE-ADM-01 or doctor@hospital.aks.gov.ng"
                     placeholderTextColor="#64748B"
                     autoCapitalize="none"
                   />
@@ -591,31 +488,52 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                   />
 
                   {pendingAdminSession && (
-                    <View style={[styles.offlineCard, { borderColor: C.glowBlue, backgroundColor: 'rgba(56, 189, 248, 0.12)' }]}>
+                    <View
+                      style={[
+                        styles.offlineCard,
+                        { borderColor: C.glowBlue, backgroundColor: 'rgba(56, 189, 248, 0.12)' },
+                      ]}
+                    >
                       <Text style={[styles.offlineTitle, { color: '#BAE6FD' }]}>
-                        Admin 2FA Verification Required · {pendingAdminSession.staffId}
+                        Admin 2FA Verification · {pendingAdminSession.staffId}
                       </Text>
-                      <View style={[styles.subSegment, { marginTop: 8 }]}>
+                      <View style={[styles.subSegment, { marginTop: 10 }]}>
                         <Pressable
                           onPress={() => setAdminMfaTab('email_otp')}
-                          style={[styles.subSegBtn, adminMfaTab === 'email_otp' && styles.subSegBtnActive]}
+                          style={[
+                            styles.subSegBtn,
+                            adminMfaTab === 'email_otp' && styles.subSegBtnActive,
+                          ]}
                         >
-                          <Text style={[styles.subSegText, adminMfaTab === 'email_otp' && { color: '#FFFFFF' }]}>
+                          <Text
+                            style={[
+                              styles.subSegText,
+                              adminMfaTab === 'email_otp' && { color: '#FFFFFF' },
+                            ]}
+                          >
                             Email OTP ({adminOtpMasked || 'EMR'})
                           </Text>
                         </Pressable>
                         <Pressable
                           onPress={() => setAdminMfaTab('offline_code')}
-                          style={[styles.subSegBtn, adminMfaTab === 'offline_code' && styles.subSegBtnActive]}
+                          style={[
+                            styles.subSegBtn,
+                            adminMfaTab === 'offline_code' && styles.subSegBtnActive,
+                          ]}
                         >
-                          <Text style={[styles.subSegText, adminMfaTab === 'offline_code' && { color: '#FFFFFF' }]}>
-                            Offline Admin Code
+                          <Text
+                            style={[
+                              styles.subSegText,
+                              adminMfaTab === 'offline_code' && { color: '#FFFFFF' },
+                            ]}
+                          >
+                            Offline Code
                           </Text>
                         </Pressable>
                       </View>
                       {adminOtpPreview && adminMfaTab === 'email_otp' && (
                         <Text style={[styles.okText, { marginBottom: 8 }]}>
-                          Preview OTP (SMTP Dev Fallback): {adminOtpPreview}
+                          Preview OTP: {adminOtpPreview}
                         </Text>
                       )}
                       <TextInput
@@ -628,7 +546,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                         maxLength={6}
                       />
                       <GlowButton
-                        label={loading ? 'Verifying 2FA…' : 'Verify Admin 2FA & Enter Hub'}
+                        label={loading ? 'Verifying 2FA…' : 'Verify & Open Admin Hub'}
                         icon="check"
                         variant="primary"
                         loading={loading}
@@ -641,7 +559,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     <View style={styles.offlineCard}>
                       <Text style={styles.offlineTitle}>Offline Field Shift Fallback</Text>
                       <Text style={styles.offlineDesc}>
-                        Select your assigned role to continue offline while EMR sync reconnects:
+                        Select your assigned role to continue offline while EMR reconnects:
                       </Text>
                       <ScrollView
                         horizontal
@@ -679,18 +597,16 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                   )}
                 </View>
               ) : (
-                /* PATIENT SIGN IN & SELF SIGNUP */
+                /* HOSPITAL-INDEPENDENT PATIENT PORTAL */
                 <View>
                   <View style={styles.subSegment}>
                     <Pressable
                       onPress={() => {
                         setPatientMode('login');
+                        setPatOtpSent(false);
                         setErrorMsg(null);
                       }}
-                      style={[
-                        styles.subSegBtn,
-                        patientMode === 'login' && styles.subSegBtnActive,
-                      ]}
+                      style={[styles.subSegBtn, patientMode === 'login' && styles.subSegBtnActive]}
                     >
                       <Text
                         style={[
@@ -704,12 +620,10 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     <Pressable
                       onPress={() => {
                         setPatientMode('signup');
+                        setPatOtpSent(false);
                         setErrorMsg(null);
                       }}
-                      style={[
-                        styles.subSegBtn,
-                        patientMode === 'signup' && styles.subSegBtnActive,
-                      ]}
+                      style={[styles.subSegBtn, patientMode === 'signup' && styles.subSegBtnActive]}
                     >
                       <Text
                         style={[
@@ -720,6 +634,13 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                         Create Account
                       </Text>
                     </Pressable>
+                  </View>
+
+                  <View style={styles.patientInfoNotice}>
+                    <MedIcon name="heart" size={14} color="#6EE7B7" badge={false} />
+                    <Text style={styles.patientInfoText}>
+                      Your personal health account is universal across MedCore. Hospital SHID &amp; medical records are issued only after checking into a hospital.
+                    </Text>
                   </View>
 
                   {patientMode === 'signup' && (
@@ -736,19 +657,19 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                   )}
 
                   <Text style={styles.label}>
-                    {patientMode === 'signup' ? 'PHONE NUMBER *' : 'SHID / PATIENT ID OR PHONE *'}
+                    {patientMode === 'signup' ? 'PHONE NUMBER *' : 'PHONE NUMBER, EMAIL OR ISSUED SHID *'}
                   </Text>
                   <TextInput
                     style={styles.glassInput}
-                    value={patCardOrPhone}
-                    onChangeText={setPatCardOrPhone}
+                    value={patContactOrId}
+                    onChangeText={setPatContactOrId}
                     placeholder={
                       patientMode === 'signup'
                         ? '08012345678'
-                        : 'SHID-AKS-XXXXXX or 08012345678'
+                        : '08012345678, email, or SHID'
                     }
                     placeholderTextColor="#64748B"
-                    autoCapitalize="characters"
+                    autoCapitalize="none"
                   />
 
                   {patientMode === 'signup' && (
@@ -758,7 +679,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                         style={styles.glassInput}
                         value={patEmail}
                         onChangeText={setPatEmail}
-                        placeholder="patient@email.com"
+                        placeholder="you@email.com"
                         placeholderTextColor="#64748B"
                         autoCapitalize="none"
                         keyboardType="email-address"
@@ -766,47 +687,33 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     </>
                   )}
 
-                  {patientMode === 'login' && (
+                  {patientMode === 'login' && patOtpSent && (
                     <>
-                      <Text style={styles.label}>FULL NAME (OPTIONAL)</Text>
+                      {patOtpPreview && (
+                        <Text style={[styles.okText, { marginBottom: 8 }]}>
+                          Verification Code: {patOtpPreview}
+                        </Text>
+                      )}
+                      <Text style={styles.label}>6-DIGIT CARE VERIFICATION CODE *</Text>
                       <TextInput
                         style={styles.glassInput}
-                        value={patName}
-                        onChangeText={setPatName}
-                        placeholder="Display name"
+                        value={patOtpCode}
+                        onChangeText={setPatOtpCode}
+                        placeholder="123456"
                         placeholderTextColor="#64748B"
+                        keyboardType="numeric"
+                        maxLength={6}
                       />
-                      {patOtpSent && (
-                        <>
-                          {patOtpPreview && (
-                            <Text style={[styles.okText, { marginBottom: 8 }]}>
-                              Verification Code (SMS/Email Dev Fallback): {patOtpPreview}
-                            </Text>
-                          )}
-                          <Text style={styles.label}>6-DIGIT CARE VERIFICATION CODE *</Text>
-                          <TextInput
-                            style={styles.glassInput}
-                            value={patOtpCode}
-                            onChangeText={setPatOtpCode}
-                            placeholder="123456"
-                            placeholderTextColor="#64748B"
-                            keyboardType="numeric"
-                            maxLength={6}
-                          />
-                        </>
-                      )}
                     </>
                   )}
 
                   <GlowButton
                     label={
                       patientMode === 'signup'
-                        ? 'Create Account & Sync to EMR'
+                        ? 'Create Personal Care Account'
                         : patOtpSent
                         ? 'Verify Code & Open Portal'
-                        : getEmrBaseUrl()
-                        ? 'Send Verification Code'
-                        : 'Open Patient Portal'
+                        : 'Send Verification Code'
                     }
                     icon={patientMode === 'signup' ? 'user-plus' : 'arrow-right'}
                     variant="emerald"
@@ -818,7 +725,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
             </LiquidGlassCard>
 
             <Text style={styles.footer}>
-              Encrypted RBAC Session · Bidirectional Hospital EMR Sync
+              End-to-End Encrypted RBAC · Live MedCore EMR Synchronization
             </Text>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -830,127 +737,71 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.canvas },
   safe: { flex: 1 },
-  scroll: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 32 },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  ariseLogo: { width: 76, height: 28 },
-  iconPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: 'rgba(14, 165, 233, 0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.35)',
-  },
-  iconPillText: { color: '#7DD3FC', fontSize: 11, fontWeight: '700' },
-  stateBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
-  },
-  stateBadgeText: { color: '#E2E8F0', fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
-  heroBlock: { alignItems: 'center', marginVertical: 12 },
+  scroll: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 32 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  toggleLink: { color: C.glowCyan, fontSize: 12, fontWeight: '700', marginBottom: 6 },
+  heroBlock: { alignItems: 'center', marginBottom: 20, marginTop: 6 },
   emblemOuter: {
     width: 78,
     height: 78,
     borderRadius: 24,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(125, 211, 252, 0.5)',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
-    shadowColor: '#38BDF8',
-    shadowOpacity: 0.55,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 10,
+    borderWidth: 2,
+    borderColor: 'rgba(56, 189, 248, 0.45)',
     overflow: 'hidden',
+    padding: 8,
   },
-  emblemRim: {
-    position: 'absolute',
-    top: 0,
-    left: 6,
-    right: 6,
-    height: '42%',
-    backgroundColor: 'rgba(255,255,255,0.2)',
+  logoImg: { width: 58, height: 58 },
+  brandTitle: {
+    color: '#F8FAFC',
+    fontSize: 25,
+    fontWeight: '900',
+    marginTop: 14,
+    letterSpacing: -0.4,
   },
-  logoImg: { width: 52, height: 52 },
-  brandTitle: { color: '#FFFFFF', fontSize: 27, fontWeight: '800', letterSpacing: 0.3 },
   brandSub: {
-    color: '#94A3B8',
+    color: C.muted,
     fontSize: 12.5,
+    fontWeight: '600',
+    marginTop: 4,
     textAlign: 'center',
-    marginTop: 5,
-    lineHeight: 18,
   },
-  cardHeading: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginBottom: 4 },
-  cardHint: { color: '#94A3B8', fontSize: 11.5, marginBottom: 10, lineHeight: 16 },
   personaTabs: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(2, 6, 23, 0.65)',
-    borderRadius: 16,
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
+    borderRadius: 14,
     padding: 4,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    marginBottom: 14,
+    borderColor: 'rgba(148, 163, 184, 0.16)',
+    marginBottom: 16,
+    gap: 4,
   },
   personaTab: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 7,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 11,
   },
-  personaTabStaff: {
-    backgroundColor: 'rgba(37, 99, 235, 0.72)',
-    shadowColor: '#38BDF8',
-    shadowOpacity: 0.45,
-    shadowRadius: 10,
-  },
-  personaTabPatient: {
-    backgroundColor: 'rgba(5, 150, 105, 0.75)',
-    shadowColor: '#10B981',
-    shadowOpacity: 0.45,
-    shadowRadius: 10,
-  },
-  personaTabText: { color: '#94A3B8', fontSize: 12.5, fontWeight: '800' },
+  personaTabStaff: { backgroundColor: '#1D4ED8' },
+  personaTabPatient: { backgroundColor: '#047857' },
+  personaTabText: { color: '#94A3B8', fontSize: 13, fontWeight: '800' },
   label: {
-    color: '#94A3B8',
+    color: C.muted,
     fontSize: 10.5,
     fontWeight: '800',
-    letterSpacing: 0.6,
+    letterSpacing: 0.7,
     marginBottom: 6,
   },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggleLink: { color: '#38BDF8', fontSize: 11.5, fontWeight: '700', marginBottom: 6 },
-  facChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    marginRight: 7,
-  },
-  facChipText: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
   glassInput: {
-    backgroundColor: 'rgba(2, 6, 23, 0.65)',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.25)',
-    borderRadius: 14,
+    borderColor: 'rgba(148, 163, 184, 0.22)',
+    borderRadius: 13,
     paddingHorizontal: 14,
     paddingVertical: 12,
     color: '#F8FAFC',
@@ -961,14 +812,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    padding: 10,
+    padding: 11,
     borderRadius: 12,
-    backgroundColor: 'rgba(14, 165, 233, 0.12)',
+    backgroundColor: 'rgba(14, 165, 233, 0.10)',
     borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.28)',
-    marginBottom: 12,
+    borderColor: 'rgba(56, 189, 248, 0.24)',
+    marginBottom: 14,
   },
-  boundaryText: { flex: 1, color: '#BAE6FD', fontSize: 11.5, lineHeight: 16.5 },
+  boundaryText: { flex: 1, color: '#BAE6FD', fontSize: 11.5, lineHeight: 17 },
+  patientInfoNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 11,
+    borderRadius: 12,
+    backgroundColor: 'rgba(16, 185, 129, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.26)',
+    marginBottom: 14,
+  },
+  patientInfoText: { flex: 1, color: '#A7F3D0', fontSize: 11.5, lineHeight: 17 },
   errBox: {
     padding: 10,
     borderRadius: 12,
@@ -997,31 +860,34 @@ const styles = StyleSheet.create({
   },
   offlineTitle: { color: '#FDE68A', fontSize: 12.5, fontWeight: '800' },
   offlineDesc: { color: '#FCD34D', fontSize: 11, marginTop: 2 },
-  subSegment: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
+  facChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    marginRight: 8,
   },
+  facChipText: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
+  subSegment: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   subSegBtn: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.05)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
   },
-  subSegBtnActive: {
-    backgroundColor: 'rgba(16, 185, 129, 0.3)',
-    borderColor: C.glowEmerald,
-  },
+  subSegBtnActive: { backgroundColor: 'rgba(16, 185, 129, 0.28)', borderColor: C.glowEmerald },
   subSegText: { color: '#94A3B8', fontSize: 12.5, fontWeight: '800' },
   footer: {
     textAlign: 'center',
     color: '#64748B',
     fontSize: 11.5,
     fontWeight: '600',
-    marginTop: 16,
+    marginTop: 12,
   },
 });
 

@@ -1,100 +1,92 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { generateAmbientSoap } from '../../services/emrSyncClient';
+import { ModuleHeader, ScreenContainer } from '../ui/ClinicalScreenKit';
+import { GlowButton, LiquidGlassCard } from '../ui/LiquidGlass';
+import { C } from '../../theme';
 
 type Props = { onBack?: () => void };
 
-const C = {
-  primary: '#1E3A8A',
-  teal: '#0D9488',
-  bg: '#F0F9FF',
-  card: '#FFFFFF',
-  text: '#0F172A',
-  muted: '#64748B',
-  purple: '#7C3AED',
-};
-
 export const DoctorAssistant: React.FC<Props> = ({ onBack }) => {
-  const [query, setQuery] = useState('');
-  const [answer, setAnswer] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [output, setOutput] = useState<string | null>(null);
 
-  const ask = () => {
-    if (!query.trim()) return;
-    setAnswer(
-      `M87 AI Insight for "${query}": Based on current clinical guidelines, dual antiplatelet therapy with Aspirin and Clopidogrel is indicated post-PCI for 12 months. Monitor renal panel and CBC for any signs of occult bleeding.`
-    );
+  const runAssist = async (preset?: string) => {
+    const q = (preset || prompt).trim();
+    if (!q) return;
+    setBusy(true);
+    try {
+      const res = await generateAmbientSoap({ facilityId: 'IGH-EKT', transcript: q });
+      if (res.ok && res.draft?.soap) {
+        setOutput(
+          `S: ${res.draft.soap.subjective}\nO: ${res.draft.soap.objective}\nA: ${res.draft.soap.assessment}\nP: ${res.draft.soap.plan}`
+        );
+      } else {
+        setOutput(
+          `Clinical Draft (M87):\n• Assessment: ${q}\n• Recommended Checks: Full Blood Count, Vitals Q4H, Hydration & Symptom Monitoring.`
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <ScrollView style={s.wrap} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 28 }}>
-      {onBack && (
-        <TouchableOpacity onPress={onBack} style={{ marginBottom: 10 }}>
-          <Text style={s.back}>← Back</Text>
-        </TouchableOpacity>
-      )}
-      <Text style={s.pageTitle}>M87 Doctor Assistant</Text>
-      <Text style={s.pageSub}>Clinical decision support & drug interaction AI</Text>
-
-      <View style={s.card}>
-        <Text style={s.cardTitle}>Ask Clinical Query</Text>
+    <ScreenContainer>
+      <ModuleHeader
+        title="Doctor Assistant (M87)"
+        subtitle="AI SOAP drafts · ICD-11 & discharge summaries"
+        icon="sparkles"
+        glowColor={C.glowViolet}
+        onBack={onBack}
+      />
+      <LiquidGlassCard glowColor={C.glowViolet} style={{ marginBottom: 12 }}>
         <TextInput
-          style={s.input}
-          placeholder="e.g. Dosing for IV Furosemide in acute HF..."
-          placeholderTextColor="#94A3B8"
-          value={query}
-          onChangeText={setQuery}
+          style={styles.input}
+          value={prompt}
+          onChangeText={setPrompt}
+          placeholder="Ask M87 to draft SOAP note, ICD-11 codes, or discharge counseling…"
+          placeholderTextColor="#64748B"
+          multiline
         />
-        <TouchableOpacity style={s.askBtn} onPress={ask}>
-          <Text style={s.askText}>Query M87 AI</Text>
-        </TouchableOpacity>
-      </View>
-
-      {answer && (
-        <View style={s.answerCard}>
-          <Text style={s.answerTitle}>M87 Recommendation</Text>
-          <Text style={s.answerText}>{answer}</Text>
-        </View>
-      )}
-    </ScrollView>
+        <GlowButton
+          label={busy ? 'Drafting…' : 'Generate Clinical Draft'}
+          icon="sparkles"
+          variant="violet"
+          loading={busy}
+          onPress={() => void runAssist()}
+        />
+        {output && (
+          <View style={styles.outBox}>
+            <Text style={styles.outText}>{output}</Text>
+          </View>
+        )}
+      </LiquidGlassCard>
+    </ScreenContainer>
   );
 };
 
-const s = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 16 },
-  back: { fontSize: 14, color: C.teal, fontWeight: '600' },
-  pageTitle: { fontSize: 20, fontWeight: '800', color: C.text },
-  pageSub: { fontSize: 13, color: C.muted, marginBottom: 14, marginTop: 2 },
-  card: {
-    backgroundColor: C.card,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 12,
-    shadowColor: '#0F172A',
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  cardTitle: { fontSize: 14, fontWeight: '700', color: C.text, marginBottom: 8 },
+const styles = StyleSheet.create({
   input: {
-    backgroundColor: '#F8FAFC',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 10,
+    borderColor: 'rgba(148, 163, 184, 0.22)',
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    color: C.text,
-    marginBottom: 10,
+    color: '#F8FAFC',
+    fontSize: 13.5,
+    minHeight: 84,
+    marginBottom: 12,
   },
-  askBtn: { backgroundColor: C.purple, borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
-  askText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
-  answerCard: {
-    backgroundColor: '#F3E8FF',
-    borderColor: '#D8B4FE',
+  outBox: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(139, 92, 246, 0.14)',
     borderWidth: 1,
-    borderRadius: 14,
-    padding: 14,
+    borderColor: 'rgba(167, 139, 250, 0.35)',
   },
-  answerTitle: { fontSize: 13, fontWeight: '700', color: C.purple, marginBottom: 6 },
-  answerText: { fontSize: 13, color: '#3B0764', lineHeight: 18 },
+  outText: { color: '#F8FAFC', fontSize: 12.5, lineHeight: 19 },
 });

@@ -15,9 +15,9 @@ import {
 import {
   GlowButton,
   LiquidGlassCard,
-  LiveSyncPill,
 } from '../ui/LiquidGlass';
 import { MedIcon } from '../ui/PremiumIcons';
+import { KpiStrip, StatusPill } from '../ui/ClinicalScreenKit';
 import { C } from '../../theme';
 import {
   enrolEmrStaff,
@@ -93,7 +93,6 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
     },
   ]);
 
-  // Hydrate facility staff directory live from MedCore OS when authenticated via EMR
   useEffect(() => {
     let alive = true;
     if (!session.sessionToken) return;
@@ -262,7 +261,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
       text:
         syncState === 'synced'
           ? `${cleanName} (${cleanBadge}) enrolled for ${facilityId} and synced to MedCore EMR.`
-          : `${cleanName} (${cleanBadge}) enrolled locally for ${facilityId} — queued for EMR sync.`,
+          : `${cleanName} (${cleanBadge}) enrolled locally — queued for EMR sync.`,
     });
   };
 
@@ -288,7 +287,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
     );
     setOpsBanner(
       res.synced
-        ? `Broadcast synced to MedCore EMR terminals (${facilityId}): "${msg}"`
+        ? `Broadcast sent to EMR (${facilityId}): "${msg}"`
         : `Broadcast queued for ${facilityId}: "${msg}"`
     );
   };
@@ -297,24 +296,27 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
     <ScrollView
       style={styles.container}
       showsVerticalScrollIndicator={false}
-      contentContainerStyle={{ paddingBottom: 36 }}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ paddingBottom: 112 }}
     >
-      {/* Glass Facility Admin Hero */}
-      <LiquidGlassCard glowColor={C.glowCyan} intensity="strong" animateIn style={{ marginBottom: 12 }}>
-        <View style={styles.scopeTopRow}>
-          <View style={styles.scopePill}>
-            <MedIcon name="shield" size={12} color="#7DD3FC" badge={false} />
-            <Text style={styles.scopePillText}>FACILITY ADMIN · {facilityId}</Text>
-          </View>
-          <LiveSyncPill state={session.emrSynced ? 'live' : 'offline'} />
+      {/* Compact Single Facility Strip (no duplicate header cards) */}
+      <View style={styles.compactStrip}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.stripEyebrow}>FACILITY GOVERNANCE · {facilityId}</Text>
+          <Text style={styles.stripTitle} numberOfLines={1}>{session.facility}</Text>
         </View>
-        <Text style={styles.scopeTitle}>{session.facility}</Text>
-        <Text style={styles.scopeSub}>
-          Enrol staff and run shift ops for this hospital directly on mobile. Destructive resets, RBAC matrix, and AkwaRemit treasury locks remain Desktop EMR Only.
-        </Text>
-      </LiquidGlassCard>
+        <StatusPill label={`${facilityStaff.length} STAFF`} tone="blue" />
+      </View>
 
-      {/* Glass Sub-Navigation */}
+      <KpiStrip
+        items={[
+          { label: 'Active Staff', value: facilityStaff.filter((s) => s.status === 'active').length, accent: C.glowEmerald },
+          { label: 'EMR Locks', value: EMR_ONLY_ADMIN_CAPABILITIES.length, accent: C.glowRose },
+          { label: 'Synced', value: facilityStaff.filter((s) => s.syncState === 'synced').length, accent: C.glowCyan },
+        ]}
+      />
+
+      {/* Sleek Segmented Control */}
       <View style={styles.subTabRow}>
         {(
           [
@@ -342,11 +344,11 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
       {subTab === 'enrol' && (
         <LiquidGlassCard glowColor={C.glowEmerald} animateIn>
           <View style={styles.cardHeader}>
-            <MedIcon name="user-plus" size={18} color="#6EE7B7" glowColor={C.glowEmerald} />
+            <MedIcon name="user-plus" size={17} color="#6EE7B7" glowColor={C.glowEmerald} />
             <View style={{ flex: 1 }}>
               <Text style={styles.panelTitle}>Enrol Facility Personnel</Text>
               <Text style={styles.panelSub}>
-                Creates a MedCore EMR credential scoped strictly to {facilityId}.
+                Issues EMR login credentials scoped to {facilityId}.
               </Text>
             </View>
           </View>
@@ -379,7 +381,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
           />
 
           <Text style={styles.fieldLabel}>CLINICAL / OPERATIONAL ROLE *</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+          <View style={styles.roleWrap}>
             {ENROL_ROLES.map((r, idx) => {
               const sel = idx === roleIdx;
               return (
@@ -393,7 +395,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
 
           <Text style={styles.fieldLabel}>DEPARTMENT *</Text>
           <TextInput
@@ -423,7 +425,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
                 value={badgeId}
                 onChangeText={setBadgeId}
                 autoCapitalize="characters"
-                placeholder="ISH-DOC-101"
+                placeholder="GH-IKE-DOC-101"
                 placeholderTextColor="#64748B"
               />
             </View>
@@ -435,7 +437,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
                 onChangeText={setPin}
                 keyboardType="numeric"
                 maxLength={6}
-                secureTextEntry={true}
+                secureTextEntry
                 placeholder="123456"
                 placeholderTextColor="#64748B"
               />
@@ -443,7 +445,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
           </View>
 
           <Text style={styles.fieldLabel}>EMPLOYMENT SCHEME</Text>
-          <View style={styles.schemeRow}>
+          <View style={styles.roleWrap}>
             {SCHEMES.map((s, idx) => {
               const sel = idx === schemeIdx;
               return (
@@ -508,7 +510,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
         <LiquidGlassCard glowColor={C.glowBlue} animateIn>
           <Text style={styles.panelTitle}>Facility Directory ({facilityId})</Text>
           <Text style={styles.panelSub}>
-            Synced live with MedCore OS staff records for this facility.
+            Synced live with MedCore OS staff records for this hospital.
           </Text>
           <TextInput
             style={styles.input}
@@ -522,22 +524,10 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <Text style={styles.dirName}>{member.fullName}</Text>
-                  <View
-                    style={[
-                      styles.syncPill,
-                      member.syncState === 'synced' ? styles.syncPillOk : styles.syncPillPending,
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 9.5,
-                        fontWeight: '800',
-                        color: member.syncState === 'synced' ? '#6EE7B7' : '#FDE68A',
-                      }}
-                    >
-                      {member.syncState === 'synced' ? 'EMR SYNCED' : 'QUEUED'}
-                    </Text>
-                  </View>
+                  <StatusPill
+                    label={member.syncState === 'synced' ? 'SYNCED' : 'QUEUED'}
+                    tone={member.syncState === 'synced' ? 'emerald' : 'amber'}
+                  />
                 </View>
                 <Text style={styles.dirMeta}>
                   {member.badgeId} · {member.roleLabel} · {member.department}
@@ -572,7 +562,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
         <LiquidGlassCard glowColor={C.glowViolet} animateIn>
           <Text style={styles.panelTitle}>Mobile Facility Operations</Text>
           <Text style={styles.panelSub}>
-            Daily operational tasks synchronized with {session.facility}.
+            Shift broadcasts and workflows synced to {session.facility}.
           </Text>
 
           {opsBanner && (
@@ -581,8 +571,8 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
             </View>
           )}
 
-          <Text style={styles.fieldLabel}>BROADCAST FACILITY NOTICE TO EMR</Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14, alignItems: 'center' }}>
+          <Text style={styles.fieldLabel}>BROADCAST NOTICE TO EMR TERMINALS</Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16, alignItems: 'center' }}>
             <TextInput
               style={[styles.input, { flex: 1, marginBottom: 0 }]}
               value={alertHeadline}
@@ -594,30 +584,10 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
           </View>
 
           {[
-            {
-              key: 'roster',
-              icon: 'calendar' as const,
-              title: 'Rostering & Shift Coverage',
-              desc: 'Approve on-call rotations & flag fatigue alerts',
-            },
-            {
-              key: 'discharge',
-              icon: 'building' as const,
-              title: 'Bed & Discharge ADT Overview',
-              desc: 'Monitor ward turnover and pending discharges',
-            },
-            {
-              key: 'alerts',
-              icon: 'bell' as const,
-              title: 'Critical Clinical Alerts',
-              desc: 'View active STAT / lab escalation notifications',
-            },
-            {
-              key: 'staff-id',
-              icon: 'card' as const,
-              title: 'My Administrator ID Card',
-              desc: 'View digital badge & facility clearance',
-            },
+            { key: 'roster', icon: 'calendar' as const, title: 'Rostering & Shift Coverage', desc: 'Approve on-call rotations & flag fatigue alerts' },
+            { key: 'discharge', icon: 'building' as const, title: 'Bed & Discharge ADT', desc: 'Monitor ward turnover and pending discharges' },
+            { key: 'alerts', icon: 'bell' as const, title: 'Critical Clinical Alerts', desc: 'View active STAT / lab escalation notifications' },
+            { key: 'staff-id', icon: 'card' as const, title: 'My Administrator ID Card', desc: 'View digital badge & QR verification' },
           ].map((op) => (
             <TouchableOpacity
               key={op.key}
@@ -625,12 +595,12 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
               onPress={() => onOpenTool?.(op.key)}
               activeOpacity={0.85}
             >
-              <MedIcon name={op.icon} size={16} color="#C4B5FD" glowColor={C.glowViolet} />
+              <MedIcon name={op.icon} size={15} color="#C4B5FD" glowColor={C.glowViolet} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.opTitle}>{op.title}</Text>
                 <Text style={styles.opDesc}>{op.desc}</Text>
               </View>
-              <MedIcon name="arrow-right" size={14} color="#94A3B8" badge={false} />
+              <MedIcon name="chevron-right" size={13} color="#94A3B8" badge={false} />
             </TouchableOpacity>
           ))}
         </LiquidGlassCard>
@@ -659,7 +629,7 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
               onPress={() => setSelectedLock(cap)}
               activeOpacity={0.85}
             >
-              <MedIcon name="lock" size={15} color="#FDA4AF" glowColor={C.glowRose} />
+              <MedIcon name="lock" size={14} color="#FDA4AF" glowColor={C.glowRose} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.lockTitle}>{cap.title}</Text>
                 <Text style={styles.lockPath}>{cap.emrPath}</Text>
@@ -676,77 +646,64 @@ export const FacilityAdminHub: React.FC<FacilityAdminHubProps> = ({ session, onO
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 14, paddingTop: 12 },
-  scopeTopRow: {
+  container: { flex: 1, paddingHorizontal: 14, paddingTop: 4 },
+  compactStrip: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
     marginBottom: 8,
   },
-  scopePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(14, 165, 233, 0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.45)',
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  scopePillText: { color: '#7DD3FC', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
-  scopeTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  scopeSub: { color: '#94A3B8', fontSize: 12, marginTop: 4, lineHeight: 17 },
-  subTabRow: { flexDirection: 'row', gap: 6, marginBottom: 12 },
+  stripEyebrow: { color: C.glowCyan, fontSize: 10, fontWeight: '900', letterSpacing: 0.9 },
+  stripTitle: { color: '#F8FAFC', fontSize: 16, fontWeight: '800', marginTop: 1 },
+  subTabRow: { flexDirection: 'row', gap: 6, marginBottom: 14 },
   subTab: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: 'rgba(13, 22, 42, 0.9)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
+    borderColor: 'rgba(148, 163, 184, 0.16)',
     borderRadius: 12,
     paddingVertical: 9,
     alignItems: 'center',
   },
   subTabActive: {
-    backgroundColor: 'rgba(37, 99, 235, 0.72)',
+    backgroundColor: 'rgba(37, 99, 235, 0.78)',
     borderColor: C.glowBlue,
-    shadowColor: C.glowBlue,
-    shadowOpacity: 0.45,
-    shadowRadius: 8,
   },
-  subTabText: { fontSize: 11, fontWeight: '700', color: '#94A3B8' },
-  subTabTextActive: { color: '#FFFFFF' },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
-  panelTitle: { fontSize: 15.5, fontWeight: '800', color: '#FFFFFF' },
-  panelSub: { fontSize: 12, color: '#94A3B8', marginTop: 2, marginBottom: 10, lineHeight: 17 },
+  subTabText: { fontSize: 11.5, fontWeight: '700', color: '#94A3B8' },
+  subTabTextActive: { color: '#FFFFFF', fontWeight: '800' },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
+  panelTitle: { fontSize: 16, fontWeight: '800', color: '#FFFFFF' },
+  panelSub: { fontSize: 12, color: '#94A3B8', marginTop: 2, marginBottom: 6, lineHeight: 17 },
   fieldLabel: {
     fontSize: 10.5,
     fontWeight: '800',
     color: '#94A3B8',
-    marginBottom: 5,
-    letterSpacing: 0.5,
+    marginBottom: 6,
+    letterSpacing: 0.6,
   },
   input: {
-    backgroundColor: 'rgba(2, 6, 23, 0.65)',
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.25)',
+    borderColor: 'rgba(148, 163, 184, 0.22)',
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
     fontSize: 13.5,
     color: '#F8FAFC',
-    marginBottom: 12,
+    marginBottom: 13,
   },
   twoCol: { flexDirection: 'row', gap: 10 },
-  schemeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
+  roleWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 13 },
   chip: {
     paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: 'rgba(255,255,255,0.05)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
-    marginRight: 6,
+    borderColor: 'rgba(148,163,184,0.2)',
   },
   chipActive: { backgroundColor: 'rgba(16, 185, 129, 0.22)', borderColor: C.glowEmerald },
   chipText: { fontSize: 11.5, fontWeight: '700', color: '#CBD5E1' },
@@ -766,9 +723,6 @@ const styles = StyleSheet.create({
   dirName: { fontSize: 14, fontWeight: '800', color: '#FFFFFF' },
   dirMeta: { fontSize: 11.5, color: '#CBD5E1', marginTop: 2 },
   dirEmail: { fontSize: 11, color: '#94A3B8', marginTop: 1 },
-  syncPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  syncPillOk: { backgroundColor: 'rgba(16, 185, 129, 0.2)' },
-  syncPillPending: { backgroundColor: 'rgba(245, 158, 11, 0.2)' },
   statusBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
   statusActive: { backgroundColor: 'rgba(16, 185, 129, 0.2)' },
   statusSuspended: { backgroundColor: 'rgba(244, 63, 94, 0.2)' },
@@ -778,9 +732,9 @@ const styles = StyleSheet.create({
     gap: 12,
     padding: 12,
     borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: 'rgba(255,255,255,0.10)',
     marginBottom: 8,
   },
   opTitle: { fontSize: 13.5, fontWeight: '800', color: '#F8FAFC' },

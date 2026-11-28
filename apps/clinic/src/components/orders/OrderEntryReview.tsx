@@ -251,7 +251,7 @@ export const OrderEntryReview: React.FC<{ session?: StaffSession }> = ({ session
   };
 
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView style={styles.container} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 112 }}>
       {/* Patient Selector Strip */}
       <View style={styles.patientStrip}>
         <Text style={styles.stripLabel}>ACTIVE PATIENT:</Text>
@@ -509,7 +509,7 @@ export const OrderEntryReview: React.FC<{ session?: StaffSession }> = ({ session
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0B132B',
+    backgroundColor: 'transparent',
   },
   patientStrip: {
     backgroundColor: '#1E293B',

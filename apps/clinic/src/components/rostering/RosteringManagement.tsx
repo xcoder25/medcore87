@@ -1,73 +1,42 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { ModuleHeader, ScreenContainer, StatusPill } from '../ui/ClinicalScreenKit';
+import { LiquidGlassCard } from '../ui/LiquidGlass';
+import { C } from '../../theme';
 
 type Props = { onBack?: () => void };
 
-const C = {
-  primary: '#1E3A8A',
-  teal: '#0D9488',
-  bg: '#F0F9FF',
-  card: '#FFFFFF',
-  text: '#0F172A',
-  muted: '#64748B',
-};
-
 const SHIFTS = [
-  { id: '1', name: 'Dr. Adeyemi', role: 'Consultant Cardiologist', ward: 'Cardiology Ward / CCU', shift: '08:00 - 16:00', status: 'On Duty' },
-  { id: '2', name: 'Dr. Okafor', role: 'Cardiology Registrar', ward: 'Cardiology Ward / CCU', shift: '08:00 - 20:00', status: 'On Duty' },
-  { id: '3', name: 'Nurse K. Okon', role: 'Senior Charge Nurse', ward: 'Cardiology Bed 1-8', shift: '07:00 - 19:30', status: 'On Duty' },
-  { id: '4', name: 'Dr. Bello', role: 'On-Call Surgeon', ward: 'Emergency Theatre OT-1', shift: 'On Call (Night)', status: 'On Call' },
+  { id: '1', unit: 'Emergency & Casualty', lead: 'Dr. M. Ekpo (On-Call MO)', window: '14:00 – 22:00', status: 'Covered', fatigue: 'Low' },
+  { id: '2', unit: 'Maternity & Labour Ward', lead: 'Matron E. Udoh + 3 MW', window: 'Night Shift 19:00 – 07:00', status: 'Active', fatigue: 'Moderate' },
+  { id: '3', unit: 'Medical & ICU Wards', lead: 'Dr. I. Bassey (Registrar)', window: '08:00 – 20:00', status: 'Gap Alert', fatigue: 'High Hours' },
 ];
 
-export const RosteringManagement: React.FC<Props> = ({ onBack }) => {
-  return (
-    <ScrollView style={s.wrap} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 28 }}>
-      {onBack && (
-        <TouchableOpacity onPress={onBack} style={{ marginBottom: 10 }}>
-          <Text style={s.back}>← Back</Text>
-        </TouchableOpacity>
-      )}
-      <Text style={s.pageTitle}>Clinical Rostering</Text>
-      <Text style={s.pageSub}>Shift management & on-call physician cover</Text>
-
-      {SHIFTS.map((sft) => (
-        <View key={sft.id} style={s.card}>
-          <View style={s.top}>
-            <Text style={s.name}>{sft.name}</Text>
-            <View style={[s.badge, sft.status === 'On Duty' ? s.onDuty : s.onCall]}>
-              <Text style={s.badgeText}>{sft.status}</Text>
-            </View>
-          </View>
-          <Text style={s.role}>{sft.role}</Text>
-          <Text style={s.meta}>{sft.ward} · {sft.shift}</Text>
+export const RosteringManagement: React.FC<Props> = ({ onBack }) => (
+  <ScreenContainer>
+    <ModuleHeader
+      title="Rostering & Shifts"
+      subtitle="Duty coverage & fatigue risk alerts"
+      icon="calendar"
+      glowColor={C.glowBlue}
+      onBack={onBack}
+    />
+    {SHIFTS.map((s) => (
+      <LiquidGlassCard key={s.id} glowColor={s.status === 'Gap Alert' ? C.glowAmber : C.glowBlue} style={{ marginBottom: 10 }}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.unit}>{s.unit}</Text>
+          <StatusPill label={s.status.toUpperCase()} tone={s.status === 'Gap Alert' ? 'amber' : 'emerald'} />
         </View>
-      ))}
-    </ScrollView>
-  );
-};
+        <Text style={styles.lead}>{s.lead}</Text>
+        <Text style={styles.meta}>{s.window} · Fatigue risk: {s.fatigue}</Text>
+      </LiquidGlassCard>
+    ))}
+  </ScreenContainer>
+);
 
-const s = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 16 },
-  back: { fontSize: 14, color: C.teal, fontWeight: '600' },
-  pageTitle: { fontSize: 20, fontWeight: '800', color: C.text },
-  pageSub: { fontSize: 13, color: C.muted, marginBottom: 14, marginTop: 2 },
-  card: {
-    backgroundColor: C.card,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 10,
-    shadowColor: '#0F172A',
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  name: { fontSize: 15, fontWeight: '700', color: C.text },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  onDuty: { backgroundColor: '#DCFCE7' },
-  onCall: { backgroundColor: '#FEF3C7' },
-  badgeText: { fontSize: 10, fontWeight: '800', color: C.text },
-  role: { fontSize: 13, color: C.teal, fontWeight: '600', marginTop: 2 },
-  meta: { fontSize: 12, color: C.muted, marginTop: 4 },
+const styles = StyleSheet.create({
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 },
+  unit: { color: '#7DD3FC', fontSize: 14, fontWeight: '800', flex: 1 },
+  lead: { color: '#F8FAFC', fontSize: 13.5, fontWeight: '700' },
+  meta: { color: C.muted, fontSize: 12, marginTop: 3 },
 });

@@ -7536,6 +7536,50 @@
         }
       }
     },
+    "/api/care/hospitals": {
+      "options": {
+        "tags": [
+          "Patient Engagement & Triage"
+        ],
+        "operationId": "medcore-os_options_api_care_hospitals",
+        "summary": "OPTIONS /api/care/hospitals — Patient Engagement & Triage endpoint (/api/care/hospitals)",
+        "description": "Source: `apps/os/src/app/api/care/hospitals/route.ts` · Auth: Public (no session cookie required; rate-limited / route-level token checks)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardOkResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Patient Engagement & Triage"
+        ],
+        "operationId": "medcore-os_get_api_care_hospitals",
+        "summary": "GET /api/care/hospitals — Patient Engagement & Triage endpoint (/api/care/hospitals)",
+        "description": "Source: `apps/os/src/app/api/care/hospitals/route.ts` · Auth: Public (no session cookie required; rate-limited / route-level token checks)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandardOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/care/reminders": {
       "get": {
         "tags": [
@@ -7656,6 +7700,14 @@
         "security": [],
         "parameters": [
           {
+            "name": "careAccountId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "shid",
             "in": "query",
             "required": false,
@@ -7665,6 +7717,14 @@
           },
           {
             "name": "phone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
             "in": "query",
             "required": false,
             "schema": {
@@ -7703,6 +7763,14 @@
         "security": [],
         "parameters": [
           {
+            "name": "careAccountId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "shid",
             "in": "query",
             "required": false,
@@ -7712,6 +7780,14 @@
           },
           {
             "name": "phone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
             "in": "query",
             "required": false,
             "schema": {
@@ -7750,6 +7826,14 @@
         "security": [],
         "parameters": [
           {
+            "name": "careAccountId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "shid",
             "in": "query",
             "required": false,
@@ -7759,6 +7843,14 @@
           },
           {
             "name": "phone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
             "in": "query",
             "required": false,
             "schema": {
@@ -7814,6 +7906,18 @@
                     "type": "string",
                     "description": "Extracted from route body.shid"
                   },
+                  "code": {
+                    "type": "string",
+                    "description": "Extracted from route body.code"
+                  },
+                  "fullName": {
+                    "type": "string",
+                    "description": "Extracted from route body.fullName"
+                  },
+                  "patientName": {
+                    "type": "string",
+                    "description": "Extracted from route body.patientName"
+                  },
                   "facilityId": {
                     "type": "string",
                     "description": "Extracted from route body.facilityId"
@@ -7822,17 +7926,17 @@
                     "type": "string",
                     "description": "Extracted from route body.facilityName"
                   },
-                  "code": {
+                  "careAccountId": {
                     "type": "string",
-                    "description": "Extracted from route body.code"
+                    "description": "Extracted from route body.careAccountId"
+                  },
+                  "patientId": {
+                    "type": "string",
+                    "description": "Extracted from route body.patientId"
                   },
                   "message": {
                     "type": "string",
                     "description": "Extracted from route body.message"
-                  },
-                  "patientName": {
-                    "type": "string",
-                    "description": "Extracted from route body.patientName"
                   },
                   "amountNgn": {
                     "type": "string",
@@ -7846,25 +7950,13 @@
                     "type": "string",
                     "description": "Extracted from route body.data"
                   },
-                  "fullName": {
-                    "type": "string",
-                    "description": "Extracted from route body.fullName"
-                  },
-                  "patientId": {
-                    "type": "string",
-                    "description": "Extracted from route body.patientId"
-                  },
-                  "sex": {
-                    "type": "string",
-                    "description": "Extracted from route body.sex"
-                  },
-                  "dateOfBirth": {
-                    "type": "string",
-                    "description": "Extracted from route body.dateOfBirth"
-                  },
                   "bookingRef": {
                     "type": "string",
                     "description": "Extracted from route body.bookingRef"
+                  },
+                  "department": {
+                    "type": "string",
+                    "description": "Extracted from route body.department"
                   }
                 }
               }
