@@ -210,6 +210,30 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
     });
   }, [visits, allVitals, facilityId]);
 
+  const calledVisits = useMemo(
+    () => waitingVisits.filter((v) => v.status === 'called'),
+    [waitingVisits]
+  );
+
+  const uncalledWaitingVisits = useMemo(
+    () => waitingVisits.filter((v) => v.status === 'waiting'),
+    [waitingVisits]
+  );
+
+  const [activeCalledVisitId, setActiveCalledVisitId] = useState<string | null>(null);
+  const [callCounts, setCallCounts] = useState<Record<string, number>>({});
+  const [lastCalledAt, setLastCalledAt] = useState<Record<string, string>>({});
+
+  const activeCalledVisit = useMemo(() => {
+    if (activeCalledVisitId) {
+      const hit = calledVisits.find((v) => v.id === activeCalledVisitId);
+      if (hit) return hit;
+    }
+    return calledVisits[0] || null;
+  }, [calledVisits, activeCalledVisitId]);
+
+  const nextToCallVisit = uncalledWaitingVisits[0] || activeCalledVisit || null;
+
   // Visits already triaged today — vitals can only be edited (not logged twice) unless patient re-enters triage on a new visit
   const triagedVisits = useMemo(() => {
     return visits.filter((v) => {
@@ -356,14 +380,98 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
     },
   });
 
+  // Soft non-intrusive OPD call chime (Web Audio API, fails silently if muted/blocked)
+  const playOpdCallChime = () => {
+    try {
+      if (typeof window === 'undefined') return;
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [660, 880].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        gain.gain.setValueAtTime(0.06, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.3);
+      });
+    } catch {
+      /* audio blocked */
+    }
+  };
+
   // Action handlers
-  const handleCallPatient = (visit: ReceptionVisit) => {
+  const handleCallPatient = (visit: ReceptionVisit, opts?: { focusQueue?: boolean }) => {
+    const isRecall = visit.status === 'called';
+    const nextCount = (callCounts[visit.id] || (isRecall ? 1 : 0)) + 1;
+    const nowIso = new Date().toISOString();
+
     updateVisitStatus(visit.id, 'called');
+    setActiveCalledVisitId(visit.id);
+    setCallCounts((prev) => ({ ...prev, [visit.id]: nextCount }));
+    setLastCalledAt((prev) => ({ ...prev, [visit.id]: nowIso }));
+    if (opts?.focusQueue !== false) {
+      setActiveTool('queue');
+      setTriageQueueFilter((prev) => (prev === 'triaged' ? 'all' : prev));
+    }
+    playOpdCallChime();
+
+    try {
+      broadcastOpdStage('medcore_reception', {
+        facilityId,
+        patientId: visit.patientId,
+        visitId: visit.id,
+        hospitalNumber: visit.hospitalNumber,
+        patientName: visit.patientName,
+        queueNumber: visit.queueNumber,
+        stage: 'called_to_triage',
+        nurseName,
+        recallCount: nextCount,
+      });
+    } catch {
+      /* ignore broadcast error */
+    }
+
     reload();
-    emitLiveAction(`Called patient ${visit.patientName} (${visit.queueNumber}) to Nursing Station`, {
+    emitLiveAction(
+      `${isRecall ? 'Recalled' : 'Called'} patient ${visit.patientName} (${visit.queueNumber}) to OPD Triage Station`,
+      { module: 'nursing' }
+    );
+    flash(
+      isRecall
+        ? `Recalled ${visit.patientName} (${visit.queueNumber}) to OPD Triage (${nextCount}×).`
+        : `Now calling ${visit.patientName} (${visit.queueNumber}) to OPD Triage Station.`
+    );
+  };
+
+  const handleCallNextOpd = () => {
+    if (uncalledWaitingVisits.length > 0) {
+      handleCallPatient(uncalledWaitingVisits[0], { focusQueue: true });
+      return;
+    }
+    if (activeCalledVisit) {
+      handleCallPatient(activeCalledVisit, { focusQueue: true });
+      return;
+    }
+    setActiveTool('queue');
+    flash('No patients currently waiting in OPD triage queue.');
+  };
+
+  const handleReturnCalledToWaiting = (visit: ReceptionVisit) => {
+    updateVisitStatus(visit.id, 'waiting');
+    if (activeCalledVisitId === visit.id) {
+      setActiveCalledVisitId(null);
+    }
+    reload();
+    emitLiveAction(`Returned ${visit.patientName} (${visit.queueNumber}) to OPD waiting queue`, {
       module: 'nursing',
     });
-    flash(`Called ${visit.patientName} (${visit.queueNumber}) to Nursing Station.`);
+    flash(`Returned ${visit.patientName} (${visit.queueNumber}) to Waiting status.`);
   };
 
   const populateTriageFormForVisit = (visit: ReceptionVisit | null, opts?: { markCalled?: boolean }) => {
@@ -955,37 +1063,112 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
             <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>{occBeds.length} Occupied Beds</div>
           </button>
 
-          {/* Action 4: Call Next Patient */}
+          {/* Action 4: Call Next OPD (with Live Status Indicator) */}
           <button
             type="button"
             className="mc-btn-live"
-            onClick={() => {
-              if (waitingVisits.length > 0) {
-                handleCallPatient(waitingVisits[0]);
-              } else {
-                flash('No patients currently waiting in OPD triage queue.');
-              }
-            }}
+            data-testid="nurse-call-next-opd-btn"
+            onClick={handleCallNextOpd}
             style={{
-              border: `1px solid ${C.border}`,
+              position: 'relative',
+              border: activeCalledVisit
+                ? '1.5px solid #F59E0B'
+                : uncalledWaitingVisits.length > 0
+                  ? '1.5px solid #10B981'
+                  : `1px solid ${C.border}`,
               borderRadius: 14,
-              background: '#F8FAFC',
+              background: activeCalledVisit
+                ? '#FFFBEB'
+                : uncalledWaitingVisits.length > 0
+                  ? '#F0FDF4'
+                  : '#F8FAFC',
               padding: '14px 10px',
               cursor: 'pointer',
               textAlign: 'center',
+              boxShadow: activeCalledVisit
+                ? '0 0 0 3px rgba(245, 158, 11, 0.16)'
+                : undefined,
             }}
           >
+            {/* Live Status Pill */}
+            <span
+              data-testid="call-opd-status-indicator"
+              style={{
+                position: 'absolute',
+                top: 7,
+                right: 7,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 9,
+                fontWeight: 800,
+                letterSpacing: '0.04em',
+                textTransform: 'uppercase',
+                padding: '2px 6px',
+                borderRadius: 999,
+                background: activeCalledVisit
+                  ? '#FEF3C7'
+                  : uncalledWaitingVisits.length > 0
+                    ? '#DCFCE7'
+                    : '#E2E8F0',
+                color: activeCalledVisit
+                  ? '#B45309'
+                  : uncalledWaitingVisits.length > 0
+                    ? '#15803D'
+                    : '#64748B',
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: activeCalledVisit
+                    ? '#F59E0B'
+                    : uncalledWaitingVisits.length > 0
+                      ? '#10B981'
+                      : '#94A3B8',
+                  animation:
+                    activeCalledVisit || uncalledWaitingVisits.length > 0
+                      ? 'pulse 1.6s infinite'
+                      : undefined,
+                }}
+              />
+              {activeCalledVisit
+                ? 'Calling'
+                : uncalledWaitingVisits.length > 0
+                  ? 'Ready'
+                  : 'Clear'}
+            </span>
+
             <div style={{
               width: 40, height: 40, borderRadius: 12,
-              background: '#FEF3C7', color: '#D97706',
+              background: activeCalledVisit ? '#FDE68A' : '#FEF3C7',
+              color: activeCalledVisit ? '#B45309' : '#D97706',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              margin: '0 auto 8px',
+              margin: '6px auto 8px',
             }}>
               <PhoneCall size={20} />
             </div>
-            <div style={{ fontSize: 12, fontWeight: 700, color: C.text }}>Call Next OPD</div>
-            <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>
-              {waitingVisits.length} in Queue
+            <div style={{ fontSize: 12, fontWeight: 700, color: C.text }}>
+              {activeCalledVisit && uncalledWaitingVisits.length === 0
+                ? 'Recall OPD'
+                : 'Call Next OPD'}
+            </div>
+            <div
+              style={{
+                fontSize: 10,
+                fontWeight: activeCalledVisit ? 700 : 500,
+                color: activeCalledVisit ? '#B45309' : C.muted,
+                marginTop: 2,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {activeCalledVisit
+                ? `${activeCalledVisit.queueNumber} · ${activeCalledVisit.patientName.split(' ')[0]}`
+                : `${uncalledWaitingVisits.length} Waiting`}
             </div>
           </button>
 
@@ -1097,6 +1280,170 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
           </button>
         </div>
       </div>
+
+      {/* 3b. Live "Now Calling to OPD Triage" Status Banner (visible across all tabs when active) */}
+      {activeCalledVisit && (
+        <div
+          data-testid="nurse-active-opd-call-banner"
+          style={{
+            background: 'linear-gradient(135deg, #FFFBEB 0%, #FEF3C7 100%)',
+            border: '1.5px solid #F59E0B',
+            borderRadius: 14,
+            padding: '12px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            boxShadow: '0 6px 20px rgba(245, 158, 11, 0.14)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 11,
+                background: '#F59E0B',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <PhoneCall size={18} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: '#D97706',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: '#FEF08A',
+                      animation: 'pulse 1.4s infinite',
+                    }}
+                  />
+                  Now Calling to OPD Triage
+                </span>
+                <span style={{ fontSize: 12, fontWeight: 800, fontFamily: 'monospace', color: '#92400E' }}>
+                  {activeCalledVisit.queueNumber}
+                </span>
+                {(callCounts[activeCalledVisit.id] || 1) > 1 && (
+                  <span style={{ fontSize: 10.5, fontWeight: 700, color: '#B45309' }}>
+                    Recalled {callCounts[activeCalledVisit.id]}×
+                  </span>
+                )}
+                {lastCalledAt[activeCalledVisit.id] && (
+                  <span style={{ fontSize: 10.5, color: '#92400E' }}>
+                    · {new Date(lastCalledAt[activeCalledVisit.id]).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
+                {activeCalledVisit.patientName}{' '}
+                <span style={{ fontSize: 12, fontWeight: 600, color: '#78350F', fontFamily: 'monospace' }}>
+                  ({activeCalledVisit.hospitalNumber})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="mc-btn-live"
+              onClick={() => handleOpenTriage(activeCalledVisit)}
+              style={{
+                padding: '8px 14px',
+                borderRadius: 9,
+                border: 'none',
+                background: '#2563EB',
+                color: '#FFFFFF',
+                fontWeight: 800,
+                fontSize: 12,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <Heart size={13} /> Log Vitals Now
+            </button>
+            <button
+              type="button"
+              className="mc-btn-live"
+              onClick={() => handleCallPatient(activeCalledVisit, { focusQueue: true })}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 9,
+                border: '1px solid #F59E0B',
+                background: '#FFFFFF',
+                color: '#B45309',
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <PhoneCall size={13} /> Recall
+            </button>
+            {uncalledWaitingVisits.length > 0 && (
+              <button
+                type="button"
+                className="mc-btn-live"
+                onClick={() => handleCallPatient(uncalledWaitingVisits[0], { focusQueue: true })}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 9,
+                  border: 'none',
+                  background: '#059669',
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                }}
+              >
+                Call Next ({uncalledWaitingVisits[0].queueNumber}) →
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleReturnCalledToWaiting(activeCalledVisit)}
+              style={{
+                padding: '8px 10px',
+                borderRadius: 9,
+                border: '1px solid #D97706',
+                background: 'transparent',
+                color: '#92400E',
+                fontWeight: 700,
+                fontSize: 11.5,
+                cursor: 'pointer',
+              }}
+            >
+              Return to Waiting
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4. Realtime KPI Telemetry Row */}
       <div style={{
@@ -1445,14 +1792,14 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                   </button>
                 ))}
               </div>
-              {waitingVisits.length > 0 && (
+              {nextToCallVisit && (
                 <button
                   type="button"
                   className="mc-btn-live"
-                  onClick={() => handleCallPatient(waitingVisits[0])}
+                  onClick={handleCallNextOpd}
                   style={{
-                    background: '#FEF3C7',
-                    border: '1px solid #FDE68A',
+                    background: uncalledWaitingVisits.length > 0 ? '#FEF3C7' : '#FFEDD5',
+                    border: '1px solid #F59E0B',
                     color: '#B45309',
                     padding: '8px 14px',
                     borderRadius: 8,
@@ -1464,7 +1811,10 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                     gap: 6,
                   }}
                 >
-                  <PhoneCall size={14} /> Call Next: {waitingVisits[0].patientName}
+                  <PhoneCall size={14} />{' '}
+                  {uncalledWaitingVisits.length > 0
+                    ? `Call Next: ${uncalledWaitingVisits[0].patientName} (${uncalledWaitingVisits[0].queueNumber})`
+                    : `Recall: ${nextToCallVisit.patientName} (${nextToCallVisit.queueNumber})`}
                 </button>
               )}
             </div>
@@ -1566,6 +1916,9 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                         </td>
                         <td>
                           <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
                             fontSize: 11,
                             fontWeight: 700,
                             padding: '3px 8px',
@@ -1573,10 +1926,19 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                             background: hasVitals ? '#ECFDF5' : v.status === 'called' ? '#FEF3C7' : '#EFF6FF',
                             color: hasVitals ? '#047857' : v.status === 'called' ? '#B45309' : '#1D4ED8',
                           }}>
+                            <span
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: hasVitals ? '#10B981' : v.status === 'called' ? '#F59E0B' : '#3B82F6',
+                                animation: !hasVitals && v.status === 'called' ? 'pulse 1.5s infinite' : undefined,
+                              }}
+                            />
                             {hasVitals
                               ? (visitVitals?.editCount ? 'Vitals Logged (Edited)' : 'Vitals Logged')
                               : v.status === 'called'
-                                ? 'Called to Triage'
+                                ? `Called to OPD${(callCounts[v.id] || 1) > 1 ? ` (${callCounts[v.id]}×)` : ''}`
                                 : 'Waiting for Vitals'}
                           </span>
                         </td>
@@ -1586,19 +1948,19 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                               <button
                                 type="button"
                                 className="mc-btn-live"
-                                onClick={() => handleCallPatient(v)}
+                                onClick={() => handleCallPatient(v, { focusQueue: true })}
                                 style={{
                                   padding: '5px 10px',
                                   borderRadius: 8,
-                                  border: '1px solid #CBD5E1',
-                                  background: '#FFF',
+                                  border: v.status === 'called' ? '1px solid #F59E0B' : '1px solid #CBD5E1',
+                                  background: v.status === 'called' ? '#FFFBEB' : '#FFF',
                                   fontSize: 11,
                                   fontWeight: 700,
                                   cursor: 'pointer',
-                                  color: C.text,
+                                  color: v.status === 'called' ? '#B45309' : C.text,
                                 }}
                               >
-                                Call
+                                {v.status === 'called' ? 'Recall' : 'Call'}
                               </button>
                             )}
                             <button

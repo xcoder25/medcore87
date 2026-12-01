@@ -3937,6 +3937,15 @@ test('frontdesk-to-accounts-handoff: dedupes rapid sends, matches case-insensiti
   assert.ok(rw.includes('Register & Send Copay (₦'), 'Insured registration button must accurately show copay handoff');
 });
 
+test('nursing-desk-call-opd: live status indicator, next-patient progression, active call banner & recall/return controls', () => {
+  const nurseSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/NurseDeskHome.tsx'), 'utf8');
+  assert.ok(nurseSrc.includes('call-opd-status-indicator'), 'Call Next OPD tile must render live status indicator');
+  assert.ok(nurseSrc.includes('nurse-active-opd-call-banner'), 'Nursing desk must display active OPD call status banner');
+  assert.ok(nurseSrc.includes('handleCallNextOpd'), 'Call Next OPD must advance through uncalled waiting patients before recalling');
+  assert.ok(nurseSrc.includes('handleReturnCalledToWaiting'), 'Nursing desk must allow returning a called patient to waiting');
+  assert.ok(nurseSrc.includes("stage: 'called_to_triage'"), 'Calling a patient must broadcast called_to_triage event');
+});
+
 
 
 
