@@ -762,7 +762,7 @@ export function computeEdProviderLoads(facilityId: string): EdProviderLoad[] {
           /doctor|surgeon|consultant|physician/i.test(c.role || c.title || ''))
     )
     .map((c) => ({
-      id: c.badgeId || c.id || c.fullName,
+      id: c.badgeId || c.fullName,
       name: c.fullName.startsWith('Dr.') ? c.fullName : `Dr. ${c.fullName}`,
       role: c.role || c.title || 'ED Physician',
     }));

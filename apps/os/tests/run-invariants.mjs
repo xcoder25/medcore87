@@ -10,8 +10,9 @@ import ts from 'typescript';
 const require = createRequire(import.meta.url);
 const OS_ROOT = path.resolve(import.meta.dirname, '..');
 
-function loadTsModule(relPath, mocks = {}) {
+function loadTsModule(relPath, mocks = {}, cache = new Map()) {
   const absPath = path.join(OS_ROOT, relPath);
+  if (cache.has(absPath)) return cache.get(absPath).exports;
   const src = fs.readFileSync(absPath, 'utf8');
   const transpiled = ts.transpileModule(src, {
     compilerOptions: {
@@ -24,13 +25,15 @@ function loadTsModule(relPath, mocks = {}) {
   }).outputText;
 
   const mod = { exports: {} };
+  cache.set(absPath, mod);
   const localRequire = (spec) => {
     if (mocks[spec]) return mocks[spec];
+    if (spec === '@medcore/types') return {};
     if (spec.startsWith('./') || spec.startsWith('../')) {
       const resolved = path.resolve(path.dirname(absPath), spec);
       for (const ext of ['.ts', '.tsx', '.js', '.mjs']) {
         if (fs.existsSync(resolved + ext)) {
-          return loadTsModule(path.relative(OS_ROOT, resolved + ext), mocks);
+          return loadTsModule(path.relative(OS_ROOT, resolved + ext), mocks, cache);
         }
       }
     }
@@ -1271,6 +1274,7 @@ test('facialBiometrics: validates Rekognition config/quality/liveness/matching, 
   let mockLivenessStatus = 'SUCCEEDED';
   let mockLivenessConfidence = 96.2;
   let mockLivenessRefBytes = null;
+  let mockLivenessSessionSeq = 0;
 
   class MockRekognitionClient {
     constructor(opts) {
@@ -1301,7 +1305,10 @@ test('facialBiometrics: validates Rekognition config/quality/liveness/matching, 
         };
       }
       if (cmd.type === 'CreateFaceLivenessSession') {
-        return { SessionId: 'liveness-sess-123' };
+        mockLivenessSessionSeq += 1;
+        return {
+          SessionId: mockLivenessSessionSeq === 1 ? 'liveness-sess-123' : `liveness-sess-123-${mockLivenessSessionSeq}`,
+        };
       }
       if (cmd.type === 'GetFaceLivenessSessionResults') {
         return {
@@ -1742,13 +1749,32 @@ test('facialBiometrics: validates Rekognition config/quality/liveness/matching, 
     });
     assert.equal(liveResLow.status, 401);
 
-    // High confidence enroll succeeds and stores reference portrait
+    // Replaying the already-consumed sessionId must be rejected with 409
     mockLivenessConfidence = 97.4;
-    const liveResEnroll = await livenessResultsRoute.POST({
+    const liveResReplay = await livenessResultsRoute.POST({
       headers: new Headers(),
       json: async () => ({
         sessionId: 'liveness-sess-123',
         livenessToken: liveSessEnroll.data.livenessToken,
+        badgeId: 'DOC-LIVE-1',
+        facilityId: 'TEST-FAC',
+        staffName: 'Dr. Live',
+        mode: 'enroll',
+      }),
+    });
+    assert.equal(liveResReplay.status, 409);
+
+    // Minting a fresh session for high confidence enroll succeeds and stores reference portrait
+    const liveSessEnrollRetry = await livenessSessionRoute.POST({
+      headers: new Headers(),
+      json: async () => ({ badgeId: 'DOC-LIVE-1', facilityId: 'TEST-FAC', mode: 'enroll' }),
+    });
+    assert.equal(liveSessEnrollRetry.status, 200);
+    const liveResEnroll = await livenessResultsRoute.POST({
+      headers: new Headers(),
+      json: async () => ({
+        sessionId: liveSessEnrollRetry.data.sessionId,
+        livenessToken: liveSessEnrollRetry.data.livenessToken,
         badgeId: 'DOC-LIVE-1',
         facilityId: 'TEST-FAC',
         staffName: 'Dr. Live',
@@ -1916,6 +1942,8 @@ test('facialBiometrics: validates Rekognition config/quality/liveness/matching, 
       assert.equal(stdMismatch.data.verified, false);
 
       // Production strict mode: when Rekognition is unconfigured and NODE_ENV === 'production', disable standard fallback
+      const stdChalProd = await post({ action: 'face_challenge', badgeId: 'ADM-STD-1', facilityId: 'TEST-FAC' });
+      assert.equal(stdChalProd.status, 200);
       const prevNodeEnv = process.env.NODE_ENV;
       const prevForceFallback = process.env.MEDCORE_ALLOW_STANDARD_BIOMETRIC_FALLBACK;
       try {
@@ -1937,7 +1965,7 @@ test('facialBiometrics: validates Rekognition config/quality/liveness/matching, 
           action: 'face_verify',
           badgeId: 'ADM-STD-1',
           facilityId: 'TEST-FAC',
-          challengeToken: stdChal3.data.challengeToken,
+          challengeToken: stdChalProd.data.challengeToken,
           neutralImageBase64: validImg,
           challengeImageBase64: challengeImg,
           neutralFaceVector: baseVec,
@@ -2203,7 +2231,7 @@ test('emr-auth-timeouts-and-per-account-2fa: extends auth connection timeouts an
   const livenessRouteSrc = fs.readFileSync(path.join(OS_ROOT, 'src/app/api/auth/biometric/liveness/session/route.ts'), 'utf8');
   assert.ok(
     livenessRouteSrc.includes('notEnrolled: true') &&
-    livenessRouteSrc.indexOf("if (mode === 'verify')") < livenessRouteSrc.indexOf('checkRateLimit(`liveness-sess:'),
+    livenessRouteSrc.indexOf("if (mode === 'verify')") < livenessRouteSrc.indexOf('checkRateLimit(`liveness-sess-user:'),
     'liveness session verify route must check enrollment and return notEnrolled: true before rate limiting'
   );
 
@@ -3325,8 +3353,48 @@ test('mobile-completeness-parity: Care OTP/triage/payment/records, native storag
   assert.equal(fs.existsSync(path.join(CLINIC_DIR, 'eas.json')), true);
 });
 
+function resetBrowserMocksForTest() {
+  const mem = new Map();
+  const ls = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+    clear: () => mem.clear(),
+    key: (i) => Array.from(mem.keys())[i] ?? null,
+    get length() { return mem.size; },
+  };
+  globalThis.localStorage = ls;
+  const attrs = new Map();
+  const classes = new Set();
+  globalThis.document = {
+    documentElement: {
+      setAttribute: (k, v) => attrs.set(k, v),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+    },
+  };
+  globalThis.window = {
+    localStorage: ls,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+  };
+  if (typeof globalThis.CustomEvent === 'undefined') {
+    globalThis.CustomEvent = class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    };
+  }
+}
+
 test('nurse-triage: destination routing, queue patient selector, and single-vitals-per-visit edit guard', () => {
-  localStorage.clear();
+  resetBrowserMocksForTest();
   const fid = 'IGH-EKT';
   const rec = loadTsModule('src/lib/receptionOpsStore.ts');
   const vit = loadTsModule('src/lib/nursingVitalsStore.ts');
@@ -3476,14 +3544,15 @@ test('nurse-triage: destination routing, queue patient selector, and single-vita
 });
 
 test('ed-track-board: 5-stage EMR encounter state machine, trauma alias MRN merge, Super AI autopilot, BCMA & disposition gates', () => {
-  localStorage.clear();
+  resetBrowserMocksForTest();
   const fid = 'IGH-EKT';
-  const ed = loadTsModule('src/lib/edTrackBoardStore.ts');
-  const reg = loadTsModule('src/lib/patientRegistryStore.ts');
-  const bus = loadTsModule('src/lib/clinicalEventBus.ts');
-  const vit = loadTsModule('src/lib/nursingVitalsStore.ts');
-  const beds = loadTsModule('src/lib/bedBoardStore.ts');
-  const kardex = loadTsModule('src/lib/nursingKardexStore.ts');
+  const modCache = new Map();
+  const ed = loadTsModule('src/lib/edTrackBoardStore.ts', {}, modCache);
+  const reg = loadTsModule('src/lib/patientRegistryStore.ts', {}, modCache);
+  const bus = loadTsModule('src/lib/clinicalEventBus.ts', {}, modCache);
+  const vit = loadTsModule('src/lib/nursingVitalsStore.ts', {}, modCache);
+  const beds = loadTsModule('src/lib/bedBoardStore.ts', {}, modCache);
+  const kardex = loadTsModule('src/lib/nursingKardexStore.ts', {}, modCache);
 
   // Seed permanent patient for later Trauma Alias MRN merge
   const verifiedPt = reg.upsertPatient({
@@ -3635,7 +3704,7 @@ test('ed-track-board: 5-stage EMR encounter state machine, trauma alias MRN merg
 });
 
 test('theme-switcher-and-modern-charts: light/dark theme persistence, shell mounts, and upgraded Command Centre charts', () => {
-  localStorage.clear();
+  resetBrowserMocksForTest();
   const themeSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/themeStore.ts'), 'utf8');
   assert.ok(themeSrc.includes('medcore_os_theme_v1'));
   assert.ok(themeSrc.includes('os-theme-dark'));
@@ -3662,7 +3731,7 @@ test('theme-switcher-and-modern-charts: light/dark theme persistence, shell moun
 });
 
 test('finance-collection-desk: blocks phantom/duplicate charges for paid or zero-balance patients', () => {
-  localStorage.clear();
+  resetBrowserMocksForTest();
   const fid = 'IGH-EKT';
   const fd = loadTsModule('src/lib/frontDeskAccountsBridge.ts');
 
