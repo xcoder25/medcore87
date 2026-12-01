@@ -3800,6 +3800,32 @@ test('notification-detail-modal: portals to document.body to prevent sticky-topb
   assert.ok(bellSrc.includes('folderLabel={selectedFolder?.label}'));
 });
 
+test('referrals-and-external-transfers: closed-loop FSM, EMTALA compliance gate, FHIR/ADT bundles, and Super AI intelligence', () => {
+  const storeSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/referralTransferStore.ts'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/gateway-modules/ReferralsManager.tsx'), 'utf8');
+  const doctorSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/DoctorPortal.tsx'), 'utf8');
+  const regSrc = fs.readFileSync(path.join(OS_ROOT, 'src/os/moduleRegistry.tsx'), 'utf8');
+
+  // 1. Referral & External Transfer FSMs + Super AI engines
+  assert.ok(storeSrc.includes('export function analyzeReferralWithSuperAI('));
+  assert.ok(storeSrc.includes('export function rankReceivingFacilitiesWithAI('));
+  assert.ok(storeSrc.includes('export function analyzeExternalTransferWithSuperAI('));
+  assert.ok(storeSrc.includes('export function buildReferralFhirBundle('));
+  assert.ok(storeSrc.includes('export function buildExternalTransferInteropPayloads('));
+  assert.ok(storeSrc.includes('ADT^A03'));
+  assert.ok(storeSrc.includes('ADT^A01'));
+  assert.ok(storeSrc.includes("resourceType: 'ServiceRequest'"));
+  assert.ok(storeSrc.includes("resourceType: 'Task'"));
+  assert.ok(storeSrc.includes("resourceType: 'MedicationAdministration'"));
+
+  // 2. UI portaled modals + 4 command views + DoctorPortal & moduleRegistry wiring
+  assert.ok(uiSrc.includes('createPortal('));
+  assert.ok(uiSrc.includes('referrals-transfers-command'));
+  assert.ok(uiSrc.includes('Paramedic QR Sheet'));
+  assert.ok(doctorSrc.includes('<ReferralsManager'));
+  assert.ok(regSrc.includes('export const ReferralsManager'));
+});
+
 
 
 

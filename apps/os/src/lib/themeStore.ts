@@ -126,3 +126,7 @@ export function useOsTheme() {
     toggleTheme,
   };
 }
+
+export function useThemeMode(): OsThemeMode {
+  return useOsTheme().theme;
+}

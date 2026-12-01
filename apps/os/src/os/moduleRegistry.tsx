@@ -83,6 +83,7 @@ export const ConnectedDevicesSuite = dynamic(() => import('../components/interop
 export const ClinicalSafetyBcpSuite = dynamic(() => import('../components/interop/ClinicalSafetyBcpSuite').then(m => m.ClinicalSafetyBcpSuite), { loading: () => <ModulePageLoader label="Opening Clinical Safety BCP…" /> });
 export const EMRManager = dynamic(() => import('../components/gateway-modules/EMRManager').then(m => m.EMRManager), { loading: () => <ModulePageLoader label="Opening EMR Manager…" /> });
 export const AppointmentsManager = dynamic(() => import('../components/gateway-modules/AppointmentsManager').then(m => m.AppointmentsManager), { loading: () => <ModulePageLoader label="Opening Appointments Manager…" /> });
+export const ReferralsManager = dynamic(() => import('../components/gateway-modules/ReferralsManager').then(m => m.ReferralsManager), { loading: () => <ModulePageLoader label="Opening Referrals & External Transfers…" /> });
 export const LamisNdrSuite = dynamic(() => import('../components/interop/LamisNdrSuite').then(m => m.LamisNdrSuite), { loading: () => <ModulePageLoader label="Opening LAMIS & NDR Suite…" /> });
 export const ClinicalAiAutomationsSuite = dynamic(() => import('../components/ai-insights/ClinicalAiAutomationsSuite').then(m => m.ClinicalAiAutomationsSuite), { loading: () => <ModulePageLoader label="Opening Clinical AI Automations…" /> });
 export const RapidNurseTriageIntake = dynamic(() => import('../components/clinical-core/RapidNurseTriageIntake').then(m => m.RapidNurseTriageIntake), { loading: () => <ModulePageLoader label="Opening 60-Sec Rapid Triage…" /> });
@@ -122,7 +123,7 @@ export type ModuleKey =
   | 'certificates' | 'dental' | 'physiotherapy' | 'mortuary' | 'cssd' | 'nutrition' | 'cds-sepsis' | 'consent-legal' | 'fluid-balance' | 'ophthalmology'
   | 'dialysis' | 'oncology' | 'immunization' | 'psychiatry' | 'glucometer-insulin' | 'discharge-summary' | 'pharmacovigilance' | 'incident-safety'
   // Pillar 3: Operations
-  | 'command' | 'beds' | 'patient-flow' | 'universal-queue' | 'appointments' | 'staffing' | 'notifications'
+  | 'command' | 'beds' | 'patient-flow' | 'universal-queue' | 'appointments' | 'referrals' | 'staffing' | 'notifications'
   | 'inventory' | 'biomedical' | 'facilities' | 'environmental'
   // Pillar 4: Finance
   | 'billing' | 'cashier' | 'pharmacy-pos' | 'claims' | 'revenue-cycle' | 'procurement' | 'akwaremit'
@@ -206,6 +207,12 @@ export const MODULE_COMPONENTS: Record<ModuleKey, React.ComponentType<any>> = {
   'universal-queue': UniversalQueueBoard as any,
   notifications: NotificationCentre as any,
   appointments: AppointmentsManager as any,
+  referrals: (props: any) => (
+    <ReferralsManager
+      session={props.session || props.userSession}
+      onNavigate={props.onNavigate}
+    />
+  ),
   staffing: StaffingOverview,
   inventory: SupplyChainInventorySuite,
   biomedical: BiomedicalEquipmentSuite,
@@ -310,6 +317,7 @@ export const MODULE_CLEARANCE: Record<ModuleKey, { level: number; label: string;
   'universal-queue': { level: 2, label: 'L2 Operations', roleDesc: 'Queue and floor coordinators' },
   notifications: { level: 2, label: 'L2 All Roles', roleDesc: 'Hospital notification centre' },
   appointments: { level: 1, label: 'L2 Front Desk', roleDesc: 'Reception & appointment clerks' },
+  referrals: { level: 2, label: 'L2 Clinical & Care Coordination', roleDesc: 'Closed-loop referrals & external inter-facility transfers' },
   staffing: { level: 3, label: 'L3 Clinical', roleDesc: 'Duty Roster Officers & Matrons' },
   inventory: { level: 2, label: 'L2 Support', roleDesc: 'Procurement & Inventory Managers' },
   biomedical: { level: 2, label: 'L2 Support', roleDesc: 'Biomedical Engineers' },

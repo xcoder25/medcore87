@@ -17,6 +17,7 @@ import { getAdminSettings } from '../../lib/adminSettingsStore';
 import React, { useState, useEffect, useMemo } from 'react';
 import { UserSession } from '../auth/AuthScreen';
 import { EMRManager } from '../gateway-modules/EMRManager';
+import { ReferralsManager } from '../gateway-modules/ReferralsManager';
 import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { placeOrder, listOrders, subscribeOrders, updateOrderStatus, type ClinicalOrder } from '../../lib/clinicalEventBus';
 import {
@@ -2744,7 +2745,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
       case 'analytics': return <AnalyticsView />;
       case 'emr': return <EMRManager onNavigate={(m) => onNavigate(m)} />;
       case 'radiology-orders': return <RadiologyOrdersView session={session} />;
-      case 'referrals': return <Placeholder icon={Send} label="Referral Management" description="Internal and external referrals, specialist consultations, inter-hospital transfers with clinical summaries and acceptance tracking." color="#10B981" />;
+      case 'referrals': return <ReferralsManager session={session} onNavigate={(m) => onNavigate(m)} />;
       case 'messages': return <Placeholder icon={MessageSquare} label="Clinical Messaging" description="Secure clinician-to-clinician messaging, nurse escalations, department broadcasts, and ward-level notifications." color="#60A5FA" />;
       case 'admission': return <DoctorAdmissionSuite session={session} onNavigate={(k) => { if (k === 'ward-round') setActiveModule('ward-round'); else onNavigate(k); }} />;
       case 'settings': return <Placeholder icon={Settings} label="Doctor Preferences" description="Notification settings, signature setup, prescription defaults, preferred investigation labs, portal shortcuts, and display configuration." color="#94A3B8" />;

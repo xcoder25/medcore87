@@ -71,6 +71,7 @@ const MASTER_PILLARS: NavSection[] = [
       { key: 'command', icon: Activity, label: 'Hospital Operations Hub' },
       { key: 'beds', icon: BedDouble, label: 'Clinical bed placement' },
       { key: 'patient-flow', icon: RefreshCw, label: 'Patient Transit & Admissions' },
+      { key: 'referrals', icon: Globe, label: 'Referrals & External Transfers', badge: 'AI' },
             { key: 'universal-queue', icon: Clock, label: 'Universal Queue' },
             { key: 'notifications', icon: Bell, label: 'Notifications' },
       { key: 'staffing', icon: Users, label: 'Doctor & Nurse Shift Rosters' },
