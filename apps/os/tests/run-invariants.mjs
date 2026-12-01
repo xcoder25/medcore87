@@ -3779,6 +3779,27 @@ test('biometric-2fa-hardening: single-use replay protection, lockout, AuditImage
   assert.ok(!forbiddenVendorPattern.test(clientSrc), 'biometricAuth client helper must remain vendor-neutral');
 });
 
+test('notification-detail-modal: portals to document.body to prevent sticky-topbar clipping and formats workspace metadata', () => {
+  const modalSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/components/notifications/NotificationDetailModal.tsx'),
+    'utf8'
+  );
+  const bellSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/components/realtime/NotificationBell.tsx'),
+    'utf8'
+  );
+
+  // Must portal to document.body so backdrop-filter on sticky topbar cannot trap position:fixed
+  assert.ok(modalSrc.includes('createPortal('));
+  assert.ok(modalSrc.includes('document.body'));
+  assert.ok(modalSrc.includes("width: '100vw'"));
+  assert.ok(modalSrc.includes("height: '100vh'"));
+  assert.ok(modalSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(modalSrc.includes('formatModuleLabel('));
+  assert.ok(modalSrc.includes('useThemeMode'));
+  assert.ok(bellSrc.includes('folderLabel={selectedFolder?.label}'));
+});
+
 
 
 

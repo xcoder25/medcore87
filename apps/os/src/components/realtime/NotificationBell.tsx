@@ -529,26 +529,31 @@ export const NotificationBell: React.FC<Props> = ({
         </div>
       )}
 
-      {selectedNotif && (
-        <NotificationDetailModal
-          notification={selectedNotif}
-          onClose={() => setSelectedNotif(null)}
-          onToggleRead={(id, nextRead) => {
-            if (nextRead) markRead(id);
-            else markUnread(id);
-            setSelectedNotif((prev) => (prev ? { ...prev, read: nextRead } : null));
-            reload();
-          }}
-          onNavigate={
-            onNavigate
-              ? (mod) => {
-                const target = mod === 'treasury-notice' ? 'akwaremit' : mod;
-                onNavigate(target);
-              }
-              : undefined
-          }
-        />
-      )}
+      {selectedNotif && (() => {
+        const selectedFolder = classifyNotificationForRole(selectedNotif, folders);
+        return (
+          <NotificationDetailModal
+            notification={selectedNotif}
+            folderLabel={selectedFolder?.label}
+            folderColor={selectedFolder?.color}
+            onClose={() => setSelectedNotif(null)}
+            onToggleRead={(id, nextRead) => {
+              if (nextRead) markRead(id);
+              else markUnread(id);
+              setSelectedNotif((prev) => (prev ? { ...prev, read: nextRead } : null));
+              reload();
+            }}
+            onNavigate={
+              onNavigate
+                ? (mod) => {
+                  const target = mod === 'treasury-notice' ? 'akwaremit' : mod;
+                  onNavigate(target);
+                }
+                : undefined
+            }
+          />
+        );
+      })()}
     </div>
   );
 };
