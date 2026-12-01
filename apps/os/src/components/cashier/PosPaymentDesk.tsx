@@ -73,6 +73,7 @@ import { releaseOrdersForPatient } from '../../lib/clinicalEventBus';
 import { useFormDraft } from '../../lib/formDraftStore';
 import { FormDraftBanner } from '../common/FormDraftBanner';
 import { appendAudit } from '../../lib/auditLogStore';
+import { refreshAccountsBillingFromCloud } from '../../lib/facilityCloudSync';
 import { getAdminSettings, subscribeAdminSettings, type AdminFacilitySettings } from '../../lib/adminSettingsStore';
 
 const C = {
@@ -241,19 +242,23 @@ export const PosPaymentDesk: React.FC<Props> = ({
 
   useEffect(() => {
     reload();
+    void refreshAccountsBillingFromCloud(facilityId).then(() => setBillTick((n) => n + 1));
     const u1 = subscribePatients(reload);
     const u2 = subscribeReceptionOps(reload);
     const u3 = subscribeBills(() => setBillTick((n) => n + 1));
     const u4 = subscribeAdminSettings((next) => setAdminSettings(next));
     const u5 = subscribeAccountsRequests(() => setBillTick((n) => n + 1));
+    const onCloud = () => setBillTick((n) => n + 1);
+    window.addEventListener('medcore-facility-cloud', onCloud);
     return () => {
       u1();
       u2();
       u3();
       u4();
       u5();
+      window.removeEventListener('medcore-facility-cloud', onCloud);
     };
-  }, [reload]);
+  }, [reload, facilityId]);
 
   // Pre-populate patient and charges when launched from Front Desk / Accounts request
   useEffect(() => {
@@ -342,24 +347,41 @@ export const PosPaymentDesk: React.FC<Props> = ({
       .slice(0, 20);
   }, [patients, query]);
 
+  // Refresh pending bills from Cloud whenever a patient is selected so Front Desk bills are never stale
+  useEffect(() => {
+    if (!patient?.id) return;
+    let cancelled = false;
+    void refreshAccountsBillingFromCloud(facilityId).then(() => {
+      if (!cancelled) setBillTick((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [patient?.id, facilityId]);
+
   useEffect(() => {
     const q = query.trim();
-    if (patient || q.length < 2 || searchHits.length > 0) {
+    if (patient || q.length < 2) {
       setCheckingRegistry(false);
       return;
     }
     let cancelled = false;
-    setCheckingRegistry(true);
+    if (searchHits.length === 0) {
+      setCheckingRegistry(true);
+    }
     const t = window.setTimeout(() => {
-      void hydratePatientsFromPostgres(facilityId, q)
-        .catch(() => 0)
-        .finally(() => {
-          if (!cancelled) {
-            setPatients(listPatients(facilityId));
-            setCheckingRegistry(false);
-          }
-        });
-    }, 300);
+      const tasks: Promise<unknown>[] = [refreshAccountsBillingFromCloud(facilityId).catch(() => {})];
+      if (searchHits.length === 0) {
+        tasks.push(hydratePatientsFromPostgres(facilityId, q).catch(() => 0));
+      }
+      void Promise.all(tasks).finally(() => {
+        if (!cancelled) {
+          setPatients(listPatients(facilityId));
+          setBillTick((n) => n + 1);
+          setCheckingRegistry(false);
+        }
+      });
+    }, 260);
     return () => {
       cancelled = true;
       window.clearTimeout(t);

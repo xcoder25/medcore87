@@ -113,7 +113,23 @@ export function csSubscribe<T = unknown>(
 const pendingCloudWrites = new Map<string, Record<string, unknown>>();
 let cloudFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function syncKeyToCloudAndPrem(facilityId: string, key: string, value: unknown): void {
+const IMMEDIATE_CLOUD_KEYS = new Set<string>([
+  'medcore_os_fd_accounts_requests_v1',
+  'medcore_os_patient_bills_v1',
+  'medcore_os_payment_receipts_v1',
+  'medcore_os_reception_ops_v2',
+]);
+
+export function hasPendingCloudWrites(): boolean {
+  return pendingCloudWrites.size > 0;
+}
+
+export function syncKeyToCloudAndPrem(
+  facilityId: string,
+  key: string,
+  value: unknown,
+  opts?: { immediate?: boolean }
+): void {
   if (typeof window === 'undefined' || !facilityId || !key) return;
   // Do not sync transient outbox or internal lock keys
   if (key.startsWith('medcore_os_sync_outbox')) return;
@@ -138,6 +154,15 @@ export function syncKeyToCloudAndPrem(facilityId: string, key: string, value: un
     /* ignore */
   }
 
+  if (opts?.immediate || IMMEDIATE_CLOUD_KEYS.has(key)) {
+    if (cloudFlushTimer) {
+      clearTimeout(cloudFlushTimer);
+      cloudFlushTimer = null;
+    }
+    void flushCloudAndPremWrites();
+    return;
+  }
+
   if (cloudFlushTimer) clearTimeout(cloudFlushTimer);
   cloudFlushTimer = setTimeout(() => {
     cloudFlushTimer = null;
@@ -145,18 +170,24 @@ export function syncKeyToCloudAndPrem(facilityId: string, key: string, value: un
   }, 120);
 }
 
-export async function flushCloudAndPremWrites(): Promise<void> {
-  if (pendingCloudWrites.size === 0) return;
+export async function flushCloudAndPremWrites(): Promise<boolean> {
+  if (cloudFlushTimer) {
+    clearTimeout(cloudFlushTimer);
+    cloudFlushTimer = null;
+  }
+  if (pendingCloudWrites.size === 0) return false;
   const entries = Array.from(pendingCloudWrites.entries());
   pendingCloudWrites.clear();
 
   await Promise.all(
     entries.map(async ([facilityId, data]) => {
       // 1) Cloud API (/api/facility/sync -> Aurora Postgres + Server Vault)
+      // keepalive: true ensures critical billing writes still complete even if staff logs out immediately
       const cloudPromise = fetch('/api/facility/sync', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ facilityId, data }),
+        keepalive: true,
       }).catch(() => null);
 
       // 2) On-Prem LAN Hub (when reachable)
@@ -165,6 +196,37 @@ export async function flushCloudAndPremWrites(): Promise<void> {
         : Promise.resolve(false);
 
       await Promise.all([cloudPromise, premPromise]);
+    })
+  );
+  return true;
+}
+
+/**
+ * Targeted cloud refresh for specific critical keys (e.g. pending Front Desk bills & ledger lines).
+ */
+export async function hydrateFacilityKeysFromCloud(
+  facilityId: string,
+  keys: string[],
+  applyKey: (key: string, value: unknown) => void
+): Promise<void> {
+  if (typeof window === 'undefined' || !facilityId || keys.length === 0) return;
+  await Promise.all(
+    keys.map(async (k) => {
+      try {
+        const res = await fetch(
+          `/api/facility/sync?facilityId=${encodeURIComponent(facilityId)}&key=${encodeURIComponent(k)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as { ok?: boolean; data?: Record<string, unknown> };
+        const val = json.data?.[k];
+        if (val !== undefined && val !== null) {
+          applyKey(k, val);
+          notifySubscribers(k, val);
+        }
+      } catch {
+        /* offline / retry */
+      }
     })
   );
 }
@@ -181,7 +243,9 @@ export async function hydrateFacilityFromCloudAndPrem(
 
   // 1) Pull from Cloud API (/api/facility/sync)
   try {
-    const res = await fetch(`/api/facility/sync?facilityId=${encodeURIComponent(facilityId)}`);
+    const res = await fetch(`/api/facility/sync?facilityId=${encodeURIComponent(facilityId)}`, {
+      cache: 'no-store',
+    });
     if (res.ok) {
       const json = (await res.json()) as { ok?: boolean; data?: Record<string, unknown> };
       const data = json.data || {};

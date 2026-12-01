@@ -172,6 +172,27 @@ function resolveActiveFacilityForSync(): string {
   return 'DEFAULT';
 }
 
+export function flushEdgeCloudMirror(): boolean {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  const keys = Object.keys(pendingSyncBag);
+  if (keys.length === 0) return false;
+  const facilityId = resolveActiveFacilityForSync();
+  const batch = { ...pendingSyncBag };
+  for (const k of keys) delete pendingSyncBag[k];
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return false;
+  if (!memGet('medcore_os_session') && !window.localStorage.getItem('medcore_os_session')) return false;
+  void fetch('/api/facility/sync', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ facilityId, data: batch }),
+    keepalive: true,
+  }).catch(() => {});
+  return true;
+}
+
 function queueCloudMirror(key: string, rawVal: string): void {
   if (typeof window === 'undefined' || suppressCloudMirrorDepth > 0) return;
   if (
@@ -194,16 +215,7 @@ function queueCloudMirror(key: string, rawVal: string): void {
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
-    const facilityId = resolveActiveFacilityForSync();
-    const batch = { ...pendingSyncBag };
-    for (const k of Object.keys(pendingSyncBag)) delete pendingSyncBag[k];
-    if (Object.keys(batch).length === 0) return;
-    if (typeof window === 'undefined' || !window.localStorage.getItem('medcore_os_session')) return;
-    void fetch('/api/facility/sync', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ facilityId, data: batch }),
-    }).catch(() => {});
+    flushEdgeCloudMirror();
   }, 600);
 }
 

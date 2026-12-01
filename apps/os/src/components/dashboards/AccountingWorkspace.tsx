@@ -50,6 +50,7 @@ import {
   type PaymentReceiptRecord,
 } from '../../lib/paymentReceiptModule';
 import { emitLiveAction } from '../../lib/liveActions';
+import { refreshAccountsBillingFromCloud } from '../../lib/facilityCloudSync';
 
 type AccView = 'home' | 'payment' | 'billing' | 'receipts' | 'ar' | 'claims' | 'akwaremit';
 
@@ -80,13 +81,86 @@ const BillingOffice: React.FC<{ session: UserSession; onCollect: (patientId: str
   const [allPatients, setAllPatients] = useState<FacilityPatient[]>([]);
   const [tick, setTick] = useState(0);
 
+  const loadBillsForPatient = useCallback(
+    (pt: FacilityPatient): PatientBillLine[] => {
+      const lines = listBillLines(facilityId, { patientId: pt.id });
+      const byHosp = pt.hospitalNumber
+        ? listBillLines(facilityId, { patientId: pt.hospitalNumber })
+        : [];
+      const merged: PatientBillLine[] = [
+        ...lines,
+        ...byHosp.filter((b) => !lines.some((l) => l.id === b.id)),
+      ];
+      // Also include any Front Desk accounts requests not already mirrored as a bill line
+      const reqsById = listAccountsRequests(facilityId, { patientId: pt.id });
+      const reqsByHn = pt.hospitalNumber
+        ? listAccountsRequests(facilityId, { patientId: pt.hospitalNumber })
+        : [];
+      const allReqs = [
+        ...reqsById,
+        ...reqsByHn.filter((r) => !reqsById.some((x) => x.id === r.id)),
+      ];
+      const existingOrderIds = new Set(merged.map((l) => l.orderId).filter(Boolean));
+      for (const req of allReqs) {
+        const alreadyMirrored =
+          (req.billOrderId && existingOrderIds.has(req.billOrderId)) ||
+          (req.invoiceNumber && existingOrderIds.has(req.invoiceNumber)) ||
+          merged.some(
+            (l) =>
+              Math.abs((Number(l.amountNgn) || 0) - (Number(req.amountNgn) || 0)) < 1 &&
+              (l.description || '').toLowerCase().includes((req.purpose || '').toLowerCase().slice(0, 12))
+          );
+        if (!alreadyMirrored) {
+          merged.push({
+            id: req.id,
+            facilityId: req.facilityId,
+            patientId: req.patientId,
+            hospitalNumber: req.hospitalNumber,
+            patientName: req.patientName,
+            source: 'billing',
+            description: `${req.invoiceNumber ? `${req.invoiceNumber} · ` : ''}${req.purpose}`,
+            amountNgn: Number(req.amountNgn) || 0,
+            status:
+              req.status === 'awaiting_payment'
+                ? 'unpaid'
+                : req.status === 'paid'
+                  ? 'paid'
+                  : req.status === 'waived'
+                    ? 'waived'
+                    : req.status === 'partial'
+                      ? 'partial'
+                      : 'cancelled_to_credit',
+            orderId: req.billOrderId || req.invoiceNumber,
+            paidAt: req.paidAt,
+            paymentRef: req.paidReference,
+            paidBy: req.paidBy,
+            createdAt: req.sentAt,
+            updatedAt: req.paidAt || req.sentAt,
+          });
+        }
+      }
+      return merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+    [facilityId]
+  );
+
   useEffect(() => {
     setAllPatients(listPatients(facilityId));
-    const u = subscribeBills(() => setTick(n => n + 1));
-    return u;
+    void refreshAccountsBillingFromCloud(facilityId).then(() => setTick((n) => n + 1));
+    const u1 = subscribeBills(() => setTick((n) => n + 1));
+    const u2 = subscribeAccountsRequests(() => setTick((n) => n + 1));
+    return () => {
+      u1();
+      u2();
+    };
   }, [facilityId]);
 
-  useEffect(() => { void tick; }, [tick]);
+  useEffect(() => {
+    void tick;
+    if (foundPatient) {
+      setBillLines(loadBillsForPatient(foundPatient));
+    }
+  }, [tick, foundPatient, loadBillsForPatient]);
 
   const doSearch = async () => {
     const raw = query.trim();
@@ -102,6 +176,7 @@ const BillingOffice: React.FC<{ session: UserSession; onCollect: (patientId: str
           `${p.firstName || ''} ${p.lastName || ''}`.toUpperCase().includes(q)
       );
 
+    await refreshAccountsBillingFromCloud(facilityId).catch(() => {});
     let found = matchPatient(allPatients);
     if (!found) {
       await hydratePatientsFromPostgres(facilityId, raw).catch(() => 0);
@@ -112,12 +187,7 @@ const BillingOffice: React.FC<{ session: UserSession; onCollect: (patientId: str
     setFoundPatient(found || null);
     setSearched(true);
     if (found) {
-      const lines = listBillLines(facilityId, { patientId: found.id });
-      const byHosp = found.hospitalNumber
-        ? listBillLines(facilityId, { patientId: found.hospitalNumber })
-        : [];
-      const merged = [...lines, ...byHosp.filter(b => !lines.some(l => l.id === b.id))];
-      setBillLines(merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      setBillLines(loadBillsForPatient(found));
     } else {
       setBillLines([]);
     }
@@ -125,12 +195,9 @@ const BillingOffice: React.FC<{ session: UserSession; onCollect: (patientId: str
 
   const refresh = () => {
     if (!foundPatient) return;
-    const lines = listBillLines(facilityId, { patientId: foundPatient.id });
-    const byHosp = foundPatient.hospitalNumber
-      ? listBillLines(facilityId, { patientId: foundPatient.hospitalNumber })
-      : [];
-    const merged = [...lines, ...byHosp.filter(b => !lines.some(l => l.id === b.id))];
-    setBillLines(merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    void refreshAccountsBillingFromCloud(facilityId).then(() => {
+      setBillLines(loadBillsForPatient(foundPatient));
+    });
   };
 
   const unpaidLines = billLines.filter(l => l.status === 'unpaid' || l.status === 'partial');
@@ -390,20 +457,27 @@ export const AccountingWorkspace: React.FC<Props> = ({
   const [billingPurpose, setBillingPurpose] = useState<string | undefined>();
 
   const bump = useCallback(() => setTick((n) => n + 1), []);
+  const syncFromCloud = useCallback(() => {
+    void refreshAccountsBillingFromCloud(facilityId).finally(bump);
+  }, [facilityId, bump]);
 
   useEffect(() => {
+    void refreshAccountsBillingFromCloud(facilityId).finally(bump);
+    void hydratePatientsFromPostgres(facilityId).catch(() => 0);
     const u1 = subscribeAccountsRequests(bump);
     const u2 = subscribeBills(bump);
     const u3 = subscribeReceptionOps(bump);
     const onRemit = () => bump();
     window.addEventListener(AKWAREMIT_EVENT, onRemit);
     window.addEventListener('medcore-payment-receipts', onRemit);
+    window.addEventListener('medcore-facility-cloud', onRemit);
     return () => {
       u1(); u2(); u3();
       window.removeEventListener(AKWAREMIT_EVENT, onRemit);
       window.removeEventListener('medcore-payment-receipts', onRemit);
+      window.removeEventListener('medcore-facility-cloud', onRemit);
     };
-  }, [bump]);
+  }, [facilityId, bump]);
 
   useEffect(() => {
     if (initialView) setView(initialView);
@@ -619,7 +693,7 @@ export const AccountingWorkspace: React.FC<Props> = ({
             paidTodayCount={paidToday.length}
             paidTodayAmount={paidTodayAmount}
             openBillsAmount={openBillsAmount}
-            onRefresh={bump}
+            onRefresh={syncFromCloud}
           />
 
           {/* KPI row */}
@@ -654,7 +728,7 @@ export const AccountingWorkspace: React.FC<Props> = ({
                   <div style={{ fontWeight: 800, fontSize: 15, color: C.navy }}>Front Desk invoices</div>
                   <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>Snapshot live · pay here, patient returns to reception</div>
                 </div>
-                <button type="button" onClick={bump} title="Refresh" style={{ width: 36, height: 36, borderRadius: 10, border: `1px solid ${C.border}`, background: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted }}>
+                <button type="button" onClick={syncFromCloud} title="Sync latest invoices from cloud" style={{ width: 36, height: 36, borderRadius: 10, border: `1px solid ${C.border}`, background: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted }}>
                   <RefreshCw size={16} />
                 </button>
               </div>

@@ -68,15 +68,24 @@ function write(list: PatientBillLine[]) {
   publishFacilityData(fid, KEY, list);
 }
 
+function normKey(v?: string | null): string {
+  return String(v || '').trim().toUpperCase();
+}
+
 export function listBillLines(facilityId: string, opts?: { patientId?: string; status?: BillLineStatus; orderId?: string }): PatientBillLine[] {
-  let list = read().filter((l) => l.facilityId === facilityId);
+  const fid = normKey(facilityId);
+  let list = read().filter((l) => normKey(l.facilityId) === fid);
   if (opts?.patientId) {
+    const pid = normKey(opts.patientId);
     list = list.filter(
-      (l) => l.patientId === opts.patientId || l.hospitalNumber === opts.patientId
+      (l) => normKey(l.patientId) === pid || normKey(l.hospitalNumber) === pid
     );
   }
   if (opts?.status) list = list.filter((l) => l.status === opts.status);
-  if (opts?.orderId) list = list.filter((l) => l.orderId === opts.orderId);
+  if (opts?.orderId) {
+    const oid = normKey(opts.orderId);
+    list = list.filter((l) => normKey(l.orderId) === oid);
+  }
   return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -458,14 +467,26 @@ export function markPatientOutstandingPaid(
     via: PatientBillLine['paidVia'];
     paidBy?: string;
     paymentRef?: string;
+    hospitalNumber?: string;
   }
 ): PatientBillLine[] {
   const list = read();
   const now = new Date().toISOString();
+  const fid = normKey(facilityId);
+  const pid = normKey(patientId);
+  const hn = normKey(opts.hospitalNumber);
+  const matchesPatient = (l: PatientBillLine) => {
+    const lpid = normKey(l.patientId);
+    const lhn = normKey(l.hospitalNumber);
+    return Boolean(
+      (pid && (lpid === pid || lhn === pid)) ||
+      (hn && (lpid === hn || lhn === hn))
+    );
+  };
   let changed = false;
   const updated = list.map((l) => {
-    if (l.facilityId !== facilityId) return l;
-    if (l.patientId !== patientId && l.hospitalNumber !== patientId) return l;
+    if (normKey(l.facilityId) !== fid) return l;
+    if (!matchesPatient(l)) return l;
     if (l.status !== 'unpaid' && l.status !== 'partial') return l;
     changed = true;
     return {
@@ -482,8 +503,8 @@ export function markPatientOutstandingPaid(
     write(updated);
     for (const l of updated) {
       if (
-        l.facilityId === facilityId &&
-        (l.patientId === patientId || l.hospitalNumber === patientId) &&
+        normKey(l.facilityId) === fid &&
+        matchesPatient(l) &&
         l.paymentRef === opts.paymentRef
       ) {
         try {
@@ -496,8 +517,8 @@ export function markPatientOutstandingPaid(
   }
   return updated.filter(
     (l) =>
-      l.facilityId === facilityId &&
-      (l.patientId === patientId || l.hospitalNumber === patientId) &&
+      normKey(l.facilityId) === fid &&
+      matchesPatient(l) &&
       l.paymentRef === opts.paymentRef
   );
 }

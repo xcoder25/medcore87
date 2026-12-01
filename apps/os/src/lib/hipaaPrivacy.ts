@@ -4,6 +4,8 @@
  * browser storage after manual sign-out or inactivity auto-logoff.
  */
 import { appendAudit } from './auditLogStore';
+import { flushCloudAndPremWrites, hasPendingCloudWrites } from './cloudStore';
+import { flushEdgeCloudMirror } from './edgeCloudOnly';
 
 export const SECRET_FIELD_KEYS = [
   'pin',
@@ -118,6 +120,20 @@ export function scrubPhiOnLogout(opts?: {
     /* ignore */
   }
 
+  // Flush any queued clinical/billing cloud writes BEFORE scrubbing session & revoking HttpOnly cookie
+  let flushedPendingCloud = false;
+  try {
+    if (hasPendingCloudWrites()) {
+      flushedPendingCloud = true;
+      void flushCloudAndPremWrites();
+    }
+    if (flushEdgeCloudMirror()) {
+      flushedPendingCloud = true;
+    }
+  } catch {
+    /* ignore */
+  }
+
   for (const key of PHI_LOCAL_STORAGE_KEYS) {
     try {
       localStorage.removeItem(key);
@@ -139,6 +155,13 @@ export function scrubPhiOnLogout(opts?: {
   }
 
   if (typeof fetch !== 'undefined') {
-    void fetch('/api/auth/session', { method: 'DELETE' }).catch(() => {});
+    const revokeSession = () => {
+      void fetch('/api/auth/session', { method: 'DELETE', keepalive: true }).catch(() => {});
+    };
+    if (flushedPendingCloud) {
+      setTimeout(revokeSession, 250);
+    } else {
+      revokeSession();
+    }
   }
 }

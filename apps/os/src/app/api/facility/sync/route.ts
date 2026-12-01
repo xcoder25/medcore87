@@ -23,6 +23,69 @@ type FacilityStateMap = Record<string, Record<string, { value: unknown; updatedA
 const SERVER_STORE_FILE = path.join(os.tmpdir(), 'medcore-facility-cloud-kv.json');
 let memStore: FacilityStateMap | null = null;
 
+const MERGE_ARRAY_KEYS = new Set<string>([
+  'medcore_os_fd_accounts_requests_v1',
+  'medcore_os_patient_bills_v1',
+]);
+
+const TERMINAL_BILL_STATUSES = new Set<string>([
+  'paid',
+  'waived',
+  'hmo',
+  'cancelled',
+  'cancelled_to_credit',
+]);
+
+function recordTimestampMs(rec: Record<string, unknown>): number {
+  const candidates = [rec.paidAt, rec.updatedAt, rec.sentAt, rec.createdAt];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c) {
+      const ms = Date.parse(c);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Merge two arrays of billing/accounts records by `id` without losing records
+ * created on other workstations. Prefers settled/terminal statuses and newer timestamps.
+ */
+function mergeRecordArraysById(existing: unknown, incoming: unknown): unknown[] {
+  const map = new Map<string, Record<string, unknown>>();
+  const upsert = (arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const raw of arr) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const id = String(rec.id || '').trim();
+      if (!id) continue;
+      const prev = map.get(id);
+      if (!prev) {
+        map.set(id, rec);
+        continue;
+      }
+      const prevStatus = String(prev.status || '').toLowerCase();
+      const nextStatus = String(rec.status || '').toLowerCase();
+      const prevTerminal = TERMINAL_BILL_STATUSES.has(prevStatus);
+      const nextTerminal = TERMINAL_BILL_STATUSES.has(nextStatus);
+      if (nextTerminal && !prevTerminal) {
+        map.set(id, { ...prev, ...rec });
+      } else if (prevTerminal && !nextTerminal) {
+        // Keep settled status so a stale workstation cannot revert a paid bill back to unpaid
+        map.set(id, prev);
+      } else if (recordTimestampMs(rec) >= recordTimestampMs(prev)) {
+        map.set(id, { ...prev, ...rec });
+      }
+    }
+  };
+  upsert(existing);
+  upsert(incoming);
+  return Array.from(map.values())
+    .sort((a, b) => recordTimestampMs(b) - recordTimestampMs(a))
+    .slice(0, 2000);
+}
+
 function getServerStore(): FacilityStateMap {
   if (memStore) return memStore;
   try {
@@ -82,7 +145,9 @@ export async function GET(req: NextRequest) {
             [facilityId, singleKey]
           );
           for (const row of res.rows) {
-            data[row.key] = row.value;
+            data[row.key] = MERGE_ARRAY_KEYS.has(row.key)
+              ? mergeRecordArraysById(data[row.key], row.value)
+              : row.value;
             const iso = row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString();
             latestUpdatedAt = iso;
           }
@@ -92,11 +157,128 @@ export async function GET(req: NextRequest) {
             [facilityId]
           );
           for (const row of res.rows) {
-            data[row.key] = row.value;
+            data[row.key] = MERGE_ARRAY_KEYS.has(row.key)
+              ? mergeRecordArraysById(data[row.key], row.value)
+              : row.value;
             const iso = row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString();
             if (!latestUpdatedAt || iso > latestUpdatedAt) {
               latestUpdatedAt = iso;
             }
+          }
+        }
+
+        // Recover / merge from relational tables so pending bills & Front Desk requests
+        // survive even if a stale workstation ever overwrote facility_kv.
+        if (!singleKey || singleKey === 'medcore_os_fd_accounts_requests_v1') {
+          try {
+            const arRes = await c.query<{
+              id: string;
+              facility_id: string;
+              patient_id: string;
+              hospital_number: string;
+              patient_name: string;
+              amount_ngn: string | number;
+              purpose: string;
+              status: string;
+              invoice_number: string;
+              paid_reference: string;
+              paid_via: string;
+              payload: Record<string, unknown> | null;
+              sent_at: Date | null;
+              updated_at: Date | null;
+            }>(
+              `SELECT id, facility_id, patient_id, hospital_number, patient_name, amount_ngn,
+                      purpose, status, invoice_number, paid_reference, paid_via, payload, sent_at, updated_at
+               FROM accounts_requests
+               WHERE facility_id = $1
+               ORDER BY sent_at DESC
+               LIMIT 500`,
+              [facilityId]
+            );
+            if (arRes.rows.length > 0) {
+              const relReqs = arRes.rows.map((r) => ({
+                ...(r.payload && typeof r.payload === 'object' ? r.payload : {}),
+                id: r.id,
+                facilityId: r.facility_id || facilityId,
+                patientId: r.patient_id || (r.payload?.patientId as string) || '',
+                hospitalNumber: r.hospital_number || (r.payload?.hospitalNumber as string) || '',
+                patientName: r.patient_name || (r.payload?.patientName as string) || '',
+                amountNgn: Number(r.amount_ngn ?? r.payload?.amountNgn ?? 0),
+                purpose: r.purpose || (r.payload?.purpose as string) || '',
+                status: r.status || (r.payload?.status as string) || 'awaiting_payment',
+                invoiceNumber: r.invoice_number || (r.payload?.invoiceNumber as string) || '',
+                paidReference: r.paid_reference || (r.payload?.paidReference as string) || undefined,
+                paidVia: r.paid_via || (r.payload?.paidVia as string) || undefined,
+                sentAt:
+                  (r.payload?.sentAt as string) ||
+                  (r.sent_at ? new Date(r.sent_at).toISOString() : new Date().toISOString()),
+              }));
+              data['medcore_os_fd_accounts_requests_v1'] = mergeRecordArraysById(
+                data['medcore_os_fd_accounts_requests_v1'],
+                relReqs
+              );
+            }
+          } catch {
+            /* relational recovery optional */
+          }
+        }
+
+        if (!singleKey || singleKey === 'medcore_os_patient_bills_v1') {
+          try {
+            const billRes = await c.query<{
+              id: string;
+              facility_id: string;
+              patient_id: string;
+              hospital_number: string;
+              patient_name: string;
+              source: string;
+              description: string;
+              amount_ngn: string | number;
+              status: string;
+              order_id: string;
+              paid_via: string;
+              payment_ref: string;
+              payload: Record<string, unknown> | null;
+              created_at: Date | null;
+              updated_at: Date | null;
+            }>(
+              `SELECT id, facility_id, patient_id, hospital_number, patient_name, source,
+                      description, amount_ngn, status, order_id, paid_via, payment_ref, payload, created_at, updated_at
+               FROM invoices_receipts
+               WHERE facility_id = $1
+               ORDER BY created_at DESC
+               LIMIT 500`,
+              [facilityId]
+            );
+            if (billRes.rows.length > 0) {
+              const relBills = billRes.rows.map((b) => ({
+                ...(b.payload && typeof b.payload === 'object' ? b.payload : {}),
+                id: b.id,
+                facilityId: b.facility_id || facilityId,
+                patientId: b.patient_id || (b.payload?.patientId as string) || '',
+                hospitalNumber: b.hospital_number || (b.payload?.hospitalNumber as string) || '',
+                patientName: b.patient_name || (b.payload?.patientName as string) || '',
+                source: b.source || (b.payload?.source as string) || 'billing',
+                description: b.description || (b.payload?.description as string) || '',
+                amountNgn: Number(b.amount_ngn ?? b.payload?.amountNgn ?? 0),
+                status: b.status || (b.payload?.status as string) || 'unpaid',
+                orderId: b.order_id || (b.payload?.orderId as string) || undefined,
+                paidVia: b.paid_via || (b.payload?.paidVia as string) || undefined,
+                paymentRef: b.payment_ref || (b.payload?.paymentRef as string) || undefined,
+                createdAt:
+                  (b.payload?.createdAt as string) ||
+                  (b.created_at ? new Date(b.created_at).toISOString() : new Date().toISOString()),
+                updatedAt:
+                  (b.payload?.updatedAt as string) ||
+                  (b.updated_at ? new Date(b.updated_at).toISOString() : new Date().toISOString()),
+              }));
+              data['medcore_os_patient_bills_v1'] = mergeRecordArraysById(
+                data['medcore_os_patient_bills_v1'],
+                relBills
+              );
+            }
+          } catch {
+            /* relational recovery optional */
           }
         }
       });
@@ -139,12 +321,18 @@ export async function PUT(req: NextRequest) {
 
   const nowIso = new Date().toISOString();
 
-  // 1) Persist in server vault
+  // 1) Persist in server vault (merging billing/accounts arrays by id to prevent workstation clobbering)
   const store = getServerStore();
   if (!store[facilityId]) store[facilityId] = {};
+  const mergedEntries: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(entries)) {
     if (v === undefined) continue;
-    store[facilityId][k] = { value: v, updatedAt: nowIso };
+    const finalVal =
+      MERGE_ARRAY_KEYS.has(k) && Array.isArray(v)
+        ? mergeRecordArraysById(store[facilityId][k]?.value, v)
+        : v;
+    mergedEntries[k] = finalVal;
+    store[facilityId][k] = { value: finalVal, updatedAt: nowIso };
   }
   flushServerStore(store);
 
@@ -153,18 +341,34 @@ export async function PUT(req: NextRequest) {
     try {
       await ensureSchema();
       await withTenantClient(facilityId, async (c) => {
-        for (const [k, v] of Object.entries(entries)) {
+        for (const [k, v] of Object.entries(mergedEntries)) {
           if (v === undefined) continue;
+          let valueToStore = v;
+          if (MERGE_ARRAY_KEYS.has(k) && Array.isArray(v)) {
+            try {
+              const existingRow = await c.query<{ value: unknown }>(
+                `SELECT value FROM facility_kv WHERE facility_id = $1 AND key = $2`,
+                [facilityId, k]
+              );
+              if (existingRow.rows[0]?.value) {
+                valueToStore = mergeRecordArraysById(existingRow.rows[0].value, v);
+                mergedEntries[k] = valueToStore;
+                store[facilityId][k] = { value: valueToStore, updatedAt: nowIso };
+              }
+            } catch {
+              /* fall back to incoming merged value */
+            }
+          }
           await c.query(
             `INSERT INTO facility_kv (facility_id, key, value, updated_at)
              VALUES ($1, $2, $3::jsonb, NOW())
              ON CONFLICT (facility_id, key)
              DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-            [facilityId, k, JSON.stringify(v)]
+            [facilityId, k, JSON.stringify(valueToStore)]
           );
           await c.query('SAVEPOINT rel_proj');
           try {
-            await projectKeyToRelationalTables(c, facilityId, k, v);
+            await projectKeyToRelationalTables(c, facilityId, k, valueToStore);
             await c.query('RELEASE SAVEPOINT rel_proj');
           } catch (projErr) {
             await c.query('ROLLBACK TO SAVEPOINT rel_proj').catch(() => {});
@@ -172,13 +376,14 @@ export async function PUT(req: NextRequest) {
           }
         }
       });
+      flushServerStore(store);
     } catch (e) {
       console.warn('[api/facility/sync PUT] Postgres write warning:', (e as Error).message);
     }
   }
 
   // 3) Broadcast real-time SSE push to all connected facility workstations
-  for (const [k, v] of Object.entries(entries)) {
+  for (const [k, v] of Object.entries(mergedEntries)) {
     if (v === undefined) continue;
     publishFacilitySseEvent({
       facilityId,

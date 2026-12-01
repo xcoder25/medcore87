@@ -245,6 +245,7 @@ export function markAccountsRequestPaid(
       via: (opts.via as 'cashier') || 'cashier',
       paidBy: opts.paidBy,
       paymentRef: opts.reference,
+      hospitalNumber: row.hospitalNumber,
     });
   } catch {
     /* ignore */
@@ -506,8 +507,9 @@ export const DEFAULT_REGISTRATION_FEE_NGN = 2000;
 
 /** Scan all PAID accounts requests and flip matching visits → paid */
 export function reconcileAllVisitPayments(facilityId: string): number {
+  const fid = normKey(facilityId);
   const paid = read().filter(
-    (r) => r.facilityId === facilityId && r.status === 'paid'
+    (r) => normKey(r.facilityId) === fid && r.status === 'paid'
   );
   const refs = paid.flatMap((r) => [r.patientId, r.hospitalNumber]);
   return reconcileVisitPaymentsFromAccounts(facilityId, refs);
@@ -560,7 +562,8 @@ export function getPatientCollectionStatus(
   const unpaidBillLines = allFacilityLines.filter((l) => l.status === 'unpaid' || l.status === 'partial');
 
   // 2. Pending Front Desk / Clinical accounts requests
-  const allPatientReqs = read().filter((r) => r.facilityId === facilityId && matches(r.patientId, r.hospitalNumber));
+  const fid = normKey(facilityId);
+  const allPatientReqs = read().filter((r) => normKey(r.facilityId) === fid && matches(r.patientId, r.hospitalNumber));
   const pendingRequests = allPatientReqs.filter(
     (r) => r.status === 'awaiting_payment' || r.status === 'partial'
   );

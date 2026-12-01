@@ -17,7 +17,7 @@ import {
   syncAccessRosterFromSources,
 } from './staffCardStore';
 import { enableEdgeCloudOnlyRuntime, withRemoteHydration } from './edgeCloudOnly';
-import { hydrateFacilityFromCloudAndPrem } from './cloudStore';
+import { hydrateFacilityFromCloudAndPrem, hydrateFacilityKeysFromCloud } from './cloudStore';
 import { MedCoreAppSyncSyncManager, type AppSyncRealtimeMessage } from './aws/appsyncRealtime';
 import { extractStaffCredentials } from './publicHospitalCompliance';
 import { applyRemoteKardex, applyRemoteSbar, KARDEX_KEY, SBAR_KEY } from './nursingKardexStore';
@@ -194,6 +194,63 @@ export function applyFacilityRemoteKey(key: string, value: unknown): void {
         emitForKey(key, merged);
         return;
       }
+      if (
+        (canonicalKey === 'medcore_os_fd_accounts_requests_v1' ||
+          canonicalKey === 'medcore_os_patient_bills_v1') &&
+        Array.isArray(value)
+      ) {
+        let localArr: Array<Record<string, unknown>> = [];
+        try {
+          const parsed = JSON.parse(localStorage.getItem(canonicalKey) || '[]');
+          if (Array.isArray(parsed)) localArr = parsed;
+        } catch {
+          localArr = [];
+        }
+        const terminalStatuses = new Set(['paid', 'waived', 'hmo', 'cancelled', 'cancelled_to_credit']);
+        const tsOf = (rec: Record<string, unknown>) => {
+          for (const field of [rec.paidAt, rec.updatedAt, rec.sentAt, rec.createdAt]) {
+            if (typeof field === 'string' && field) {
+              const ms = Date.parse(field);
+              if (Number.isFinite(ms)) return ms;
+            }
+          }
+          return 0;
+        };
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const item of localArr) {
+          const id = String(item?.id || '').trim();
+          if (id) byId.set(id, item);
+        }
+        for (const raw of value) {
+          if (!raw || typeof raw !== 'object') continue;
+          const rec = raw as Record<string, unknown>;
+          const id = String(rec.id || '').trim();
+          if (!id) continue;
+          const prevRec = byId.get(id);
+          if (!prevRec) {
+            byId.set(id, rec);
+            continue;
+          }
+          const prevTerm = terminalStatuses.has(String(prevRec.status || '').toLowerCase());
+          const nextTerm = terminalStatuses.has(String(rec.status || '').toLowerCase());
+          if (nextTerm && !prevTerm) {
+            byId.set(id, { ...prevRec, ...rec });
+          } else if (prevTerm && !nextTerm) {
+            byId.set(id, prevRec);
+          } else if (tsOf(rec) >= tsOf(prevRec)) {
+            byId.set(id, { ...prevRec, ...rec });
+          }
+        }
+        const merged = Array.from(byId.values())
+          .sort((a, b) => tsOf(b) - tsOf(a))
+          .slice(0, 2000);
+        const next = JSON.stringify(merged);
+        const prev = localStorage.getItem(canonicalKey);
+        if (prev === next) return;
+        localStorage.setItem(canonicalKey, next);
+        emitForKey(canonicalKey, merged);
+        return;
+      }
       const next = JSON.stringify(value);
       const prev = localStorage.getItem(canonicalKey);
       if (prev === next) return;
@@ -203,6 +260,22 @@ export function applyFacilityRemoteKey(key: string, value: unknown): void {
       /* quota / private mode */
     }
   });
+}
+
+const BILLING_SYNC_KEYS = [
+  'medcore_os_fd_accounts_requests_v1',
+  'medcore_os_patient_bills_v1',
+  'medcore_os_reception_ops_v2',
+];
+
+/**
+ * Pull latest Front Desk payment requests, patient bill lines, and reception receipts from Cloud
+ * and merge them into RAM + trigger UI subscribers immediately.
+ */
+export async function refreshAccountsBillingFromCloud(facilityId: string): Promise<void> {
+  if (typeof window === 'undefined' || !facilityId) return;
+  const applyKey = (key: string, value: unknown) => applyFacilityRemoteKey(key, value);
+  await hydrateFacilityKeysFromCloud(facilityId, BILLING_SYNC_KEYS, applyKey);
 }
 
 /**
@@ -260,6 +333,13 @@ export function startHospitalCloudSync(facilityId: string): () => void {
   // LAN hub loop
   const stopLan = startFacilitySyncLoop(facilityId, applyKey, 15000);
   if (isLanApiEligible()) void probeHospitalApi();
+
+  // Serverless-safe periodic Cloud refresh (keeps Front Desk <-> Accounts <-> Triage live across devices/tabs)
+  const cloudPollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    void hydrateFacilityKeysFromCloud(facilityId, BILLING_SYNC_KEYS, applyKey);
+  }, 12000);
 
   // AWS AppSync Real-Time Subscription Manager
   const syncManager = MedCoreAppSyncSyncManager.getInstance();
@@ -326,6 +406,7 @@ export function startHospitalCloudSync(facilityId: string): () => void {
       /* ignore */
     }
     window.removeEventListener('online', onOnline);
+    clearInterval(cloudPollTimer);
     stopLan();
     unsubAppSync();
     stopOutbox();

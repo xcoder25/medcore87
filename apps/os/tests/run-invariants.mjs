@@ -3946,6 +3946,62 @@ test('nursing-desk-call-opd: live status indicator, next-patient progression, ac
   assert.ok(nurseSrc.includes("stage: 'called_to_triage'"), 'Calling a patient must broadcast called_to_triage event');
 });
 
+test('registered-patient-pending-bill-sync: collection status, non-destructive merge, logout flush, MPI/Drop billing & POS cloud refresh', () => {
+  resetBrowserMocksForTest();
+  const fd = loadTsModule('src/lib/frontDeskAccountsBridge.ts');
+
+  // 1. Registering patient sends pending bill & getPatientCollectionStatus matches case-insensitively across facilityId/MRN
+  const req = fd.sendPaymentRequestToAccounts({
+    facilityId: 'IGH-EKT',
+    facilityName: 'Immanuel General Hospital, Eket',
+    patientId: 'PT-NEW-901',
+    hospitalNumber: 'PGN-2026-9010001',
+    patientName: 'Idara Essien',
+    amountNgn: 2000,
+    purpose: 'New folder · Registration fee',
+    source: 'reception',
+    sentBy: 'Reception',
+  });
+  const st = fd.getPatientCollectionStatus('igh-ekt', {
+    patientId: 'pt-new-901',
+    hospitalNumber: 'pgn-2026-9010001',
+  });
+  assert.equal(st.hasPendingPayment, true, 'Newly registered patient must show hasPendingPayment=true in Accounts search');
+  assert.equal(st.pendingAmountNgn, 2000);
+  assert.equal(st.pendingRequests.length, 1);
+  assert.equal(st.pendingRequests[0].id, req.id);
+
+  // 2. Static & architectural invariants across server sync, cloudStore, logout flush, registration flows, and Accounts/POS
+  const syncApiSrc = fs.readFileSync(path.join(OS_ROOT, 'src/app/api/facility/sync/route.ts'), 'utf8');
+  assert.ok(syncApiSrc.includes('mergeRecordArraysById'), 'Sync API must merge billing/accounts arrays by id instead of clobbering');
+  assert.ok(syncApiSrc.includes('FROM accounts_requests'), 'Sync GET must recover/merge pending requests from relational accounts_requests');
+  assert.ok(syncApiSrc.includes('FROM invoices_receipts'), 'Sync GET must recover/merge pending bills from relational invoices_receipts');
+
+  const cloudStoreSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/cloudStore.ts'), 'utf8');
+  assert.ok(cloudStoreSrc.includes('IMMEDIATE_CLOUD_KEYS'), 'Critical billing writes must flush immediately to Cloud');
+  assert.ok(cloudStoreSrc.includes('keepalive: true'), 'Cloud PUT must use keepalive so logout/navigation never drops bills');
+
+  const hipaaSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/hipaaPrivacy.ts'), 'utf8');
+  assert.ok(hipaaSrc.includes('flushCloudAndPremWrites'), 'Logout must flush pending cloud billing writes before revoking session');
+
+  const cloudSyncSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/facilityCloudSync.ts'), 'utf8');
+  assert.ok(cloudSyncSrc.includes('export async function refreshAccountsBillingFromCloud('), 'Must export on-demand Accounts cloud refresh');
+  assert.ok(cloudSyncSrc.includes('setInterval('), 'Must poll Cloud billing keys periodically for serverless cross-device sync');
+
+  const cardSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/patient-card/DigitalPatientCard.tsx'), 'utf8');
+  assert.ok(cardSrc.includes('sendPaymentRequestToAccounts('), 'Register / MPI find enrollment must send folder fee to Accounts');
+
+  const dropSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/reception/PatientDropNotification.tsx'), 'utf8');
+  assert.ok(dropSrc.includes('sendPaymentRequestToAccounts('), 'Mobile Drop onboarding must send folder fee to Accounts');
+
+  const posSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/cashier/PosPaymentDesk.tsx'), 'utf8');
+  assert.ok(posSrc.includes('refreshAccountsBillingFromCloud(facilityId)'), 'POS Payment Desk must refresh pending bills from Cloud on mount/search/select');
+
+  const accSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/AccountingWorkspace.tsx'), 'utf8');
+  assert.ok(accSrc.includes('refreshAccountsBillingFromCloud(facilityId)'), 'Accounting Workspace & Billing Office must refresh pending bills from Cloud');
+  assert.ok(accSrc.includes('listAccountsRequests(facilityId, { patientId: pt.id })'), 'Billing Office search must include Front Desk accounts requests');
+});
+
 
 
 

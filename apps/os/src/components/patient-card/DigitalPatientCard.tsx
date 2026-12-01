@@ -50,6 +50,10 @@ import { StatewideHealthCardRenderer } from './StatewideHealthCardRenderer';
 import { EditPatientModal } from '../records/EditPatientModal';
 import { PhysicalFormScannerModal, type ScannedRegistrationFields } from '../reception/PhysicalFormScannerModal';
 import { getHealthCardLivePacket, subscribeHealthCardBindings } from '../../lib/healthCardAiBinding';
+import {
+  sendPaymentRequestToAccounts,
+  DEFAULT_REGISTRATION_FEE_NGN,
+} from '../../lib/frontDeskAccountsBridge';
 
 interface Props {
   session?: {
@@ -376,12 +380,42 @@ export const DigitalPatientCard: React.FC<Props> = ({ session }) => {
         session?.name || 'HIM Officer',
         facilityName
       );
+
+      // Automatically send registration / folder fee to Accounts desk so the patient has a live pending bill
+      const isInsured = Boolean(
+        issued.patient.category === 'NHIA' ||
+          (issued.patient.insuranceProvider && issued.patient.insuranceProvider !== 'NONE')
+      );
+      const regFee = isInsured
+        ? Math.round(DEFAULT_REGISTRATION_FEE_NGN * 0.5)
+        : DEFAULT_REGISTRATION_FEE_NGN;
+      let invoiceNote = '';
+      if (regFee > 0) {
+        try {
+          const req = sendPaymentRequestToAccounts({
+            facilityId,
+            facilityName,
+            patientId: issued.patient.id,
+            hospitalNumber: issued.patient.hospitalNumber,
+            patientName: `${issued.patient.firstName} ${issued.patient.lastName}`.trim(),
+            amountNgn: regFee,
+            purpose: 'New folder · Registration fee',
+            source: 'registration',
+            sentBy: session?.name || 'Front Desk / MPI',
+            note: 'Auto-sent upon patient enrollment in Register / MPI.',
+          });
+          invoiceNote = ` · Sent ₦${regFee.toLocaleString()} Folder Fee to Accounts (${req.invoiceNumber})`;
+        } catch {
+          /* non-blocking */
+        }
+      }
+
       setSelectedId(issued.patient.id);
       setActiveTab('card');
       setForm(emptyForm);
       reload();
       emitLiveAction(`Issued Statewide Health Card · ${issued.card.shid}`, { module: 'patient-card' });
-      flash(`Issued Card for ${issued.patient.firstName} ${issued.patient.lastName} (${issued.card.shid})`);
+      flash(`Issued Card for ${issued.patient.firstName} ${issued.patient.lastName} (${issued.card.shid})${invoiceNote}`);
     } finally {
       setBusy(false);
     }

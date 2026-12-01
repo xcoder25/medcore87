@@ -16,6 +16,10 @@ import {
 } from '../../lib/frontdeskDrop';
 import { UserCheck, X, Smartphone, ArrowRight, ShieldCheck } from 'lucide-react';
 import { upsertPatient, generateHospitalNumber, type FacilityPatient } from '../../lib/patientRegistryStore';
+import {
+  sendPaymentRequestToAccounts,
+  DEFAULT_REGISTRATION_FEE_NGN,
+} from '../../lib/frontDeskAccountsBridge';
 
 interface PatientDropNotificationProps {
   facilityId?: string;
@@ -57,9 +61,10 @@ export function PatientDropNotification({
     if (!drop) return;
     try {
       const patientId = `PT-${Date.now().toString(36).toUpperCase()}`;
+      const hospitalNumber = generateHospitalNumber(facilityId);
       upsertPatient({
         id: patientId,
-        hospitalNumber: generateHospitalNumber(facilityId),
+        hospitalNumber,
         firstName: drop.firstName,
         lastName: drop.lastName,
         dob: drop.dob,
@@ -71,6 +76,22 @@ export function PatientDropNotification({
         status: 'active',
         registeredAt: new Date().toISOString(),
       });
+      try {
+        sendPaymentRequestToAccounts({
+          facilityId,
+          facilityName: 'Hospital',
+          patientId,
+          hospitalNumber,
+          patientName: `${drop.firstName} ${drop.lastName}`.trim(),
+          amountNgn: DEFAULT_REGISTRATION_FEE_NGN,
+          purpose: 'New folder · Registration fee',
+          source: 'registration',
+          sentBy: 'Reception (Mobile Drop)',
+          note: 'Auto-sent upon onboarding patient via Mobile Drop.',
+        });
+      } catch {
+        /* non-blocking */
+      }
 
       // Dispatch global toast
       if (typeof window !== 'undefined') {
