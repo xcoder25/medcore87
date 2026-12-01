@@ -456,7 +456,8 @@ export function attachVitalsToVisit(
     vitalsTemp?: number;
     vitalsSpo2?: number;
     vitalsWeight?: number;
-  }
+  },
+  visitId?: string
 ): void {
   const state = load();
   const ref = (patientRef || '').toLowerCase();
@@ -464,9 +465,9 @@ export function attachVitalsToVisit(
   state.visits = state.visits.map((v) => {
     if (v.facilityId !== facilityId) return v;
     if (v.status === 'completed' || v.status === 'cancelled') return v;
-    const match =
-      v.patientId.toLowerCase() === ref ||
-      v.hospitalNumber.toLowerCase() === ref;
+    const match = visitId
+      ? v.id === visitId
+      : v.patientId.toLowerCase() === ref || v.hospitalNumber.toLowerCase() === ref;
     if (!match) return v;
     changed = true;
     return {
@@ -910,14 +911,34 @@ export function assignVisitTriageAndDepartment(input: {
   const targetDept = (input.department || 'General OPD').trim();
   const targetDoctor = (input.doctor || 'Any available').trim();
 
+  const hasExactVisitId = state.visits.some(
+    (v) => v.facilityId === input.facilityId && v.id === input.visitId
+  );
+
   state.visits = state.visits.map((v) => {
-    if (v.id !== input.visitId && v.patientId !== input.visitId && v.hospitalNumber !== input.visitId) {
+    if (v.facilityId !== input.facilityId) return v;
+    const isTarget = hasExactVisitId
+      ? v.id === input.visitId
+      : (v.id === input.visitId || v.patientId === input.visitId || v.hospitalNumber === input.visitId) &&
+        v.status !== 'completed' &&
+        v.status !== 'cancelled' &&
+        v.status !== 'no_show';
+    if (!isTarget) {
       return v;
     }
+    const preserveActiveStatus =
+      v.status === 'with_provider' || v.status === 'admitted' || v.status === 'completed';
+    const nextEncounterStatus: EncounterStatus =
+      v.encounterStatus === 'IN_CONSULTATION' ||
+      v.encounterStatus === 'ADMITTED' ||
+      v.encounterStatus === 'COMPLETED'
+        ? v.encounterStatus
+        : 'WAITING_FOR_DOCTOR';
     updated = {
       ...v,
       department: targetDept,
       doctor: targetDoctor,
+      encounterStatus: nextEncounterStatus,
       triageUrgency: input.triageUrgency || v.triageUrgency || 'routine',
       vitalsSummary: input.vitalsSummary || v.vitalsSummary,
       vitalsBp: input.vitalsBp || v.vitalsBp,
@@ -925,15 +946,18 @@ export function assignVisitTriageAndDepartment(input: {
       vitalsTemp: input.vitalsTemp !== undefined ? input.vitalsTemp : v.vitalsTemp,
       vitalsSpo2: input.vitalsSpo2 !== undefined ? input.vitalsSpo2 : v.vitalsSpo2,
       vitalsWeight: input.vitalsWeight !== undefined ? input.vitalsWeight : v.vitalsWeight,
-      triagedAt: new Date().toISOString(),
+      triagedAt: v.triagedAt || new Date().toISOString(),
       triagedBy: input.triagedBy || v.triagedBy || 'Triage Nurse',
-      status: 'waiting', // now in doctor queue waiting to be attended
+      status: preserveActiveStatus ? v.status : 'waiting', // now in doctor/destination queue waiting to be attended
     };
     return updated;
   });
 
   if (updated) {
     save(state);
+    try {
+      autoBindVisitToHealthCard(updated);
+    } catch { /* ignore */ }
   }
   return updated;
 }

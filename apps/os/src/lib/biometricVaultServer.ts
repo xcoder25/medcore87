@@ -297,3 +297,249 @@ export function verifySignedLivenessToken(
     return { ok: false, error: 'Invalid live liveness token.' };
   }
 }
+
+// ─── Single-Use Liveness Session & Challenge Replay Protection ───────────────
+
+interface PendingLivenessSession {
+  facilityId: string;
+  badgeId: string;
+  mode: 'enroll' | 'verify';
+  expiresAt: number;
+}
+
+const pendingLivenessSessions = new Map<string, PendingLivenessSession>();
+const consumedLivenessSessions = new Map<string, number>();
+const consumedChallengeNonces = new Map<string, number>();
+
+const LIVENESS_SESSION_TTL_MS = 5 * 60 * 1000;
+const CONSUMED_TOKEN_RETENTION_MS = 10 * 60 * 1000;
+
+function pruneReplayMaps(now: number): void {
+  if (pendingLivenessSessions.size > 2000) {
+    for (const [k, v] of pendingLivenessSessions.entries()) {
+      if (v.expiresAt <= now) pendingLivenessSessions.delete(k);
+    }
+  }
+  if (consumedLivenessSessions.size > 4000) {
+    for (const [k, exp] of consumedLivenessSessions.entries()) {
+      if (exp <= now) consumedLivenessSessions.delete(k);
+    }
+  }
+  if (consumedChallengeNonces.size > 4000) {
+    for (const [k, exp] of consumedChallengeNonces.entries()) {
+      if (exp <= now) consumedChallengeNonces.delete(k);
+    }
+  }
+}
+
+/**
+ * Bind a newly minted live liveness SessionId to its owning facility, badge, and mode.
+ * Each session may only be evaluated once within its 5-minute TTL.
+ */
+export function registerLivenessSession(
+  sessionId: string,
+  meta: { facilityId: string; badgeId: string; mode: 'enroll' | 'verify' },
+  ttlMs = LIVENESS_SESSION_TTL_MS
+): void {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return;
+  const now = Date.now();
+  pruneReplayMaps(now);
+  pendingLivenessSessions.set(sid, {
+    facilityId: meta.facilityId.trim().toUpperCase(),
+    badgeId: meta.badgeId.trim().toUpperCase(),
+    mode: meta.mode,
+    expiresAt: now + Math.max(30_000, ttlMs),
+  });
+}
+
+/**
+ * Atomically consume a live liveness SessionId on its first verification attempt.
+ * Rejects replays, expired sessions, and cross-user / cross-mode substitution.
+ */
+export function consumeLivenessSession(
+  sessionId: string,
+  expected: { facilityId: string; badgeId: string; mode?: 'enroll' | 'verify' }
+): {
+  ok: boolean;
+  code?: 'already_used' | 'expired' | 'mismatch';
+  error?: string;
+} {
+  const sid = String(sessionId || '').trim();
+  const now = Date.now();
+  pruneReplayMaps(now);
+
+  if (!sid) {
+    return { ok: false, code: 'mismatch', error: 'Missing live verification session identifier.' };
+  }
+
+  const alreadyConsumedUntil = consumedLivenessSessions.get(sid);
+  if (alreadyConsumedUntil && alreadyConsumedUntil > now) {
+    return {
+      ok: false,
+      code: 'already_used',
+      error: 'This live verification session has already been used. Please start a fresh scan.',
+    };
+  }
+
+  const expectedFid = expected.facilityId.trim().toUpperCase();
+  const expectedBid = expected.badgeId.trim().toUpperCase();
+  const pending = pendingLivenessSessions.get(sid);
+
+  if (pending) {
+    pendingLivenessSessions.delete(sid);
+    if (pending.expiresAt <= now) {
+      consumedLivenessSessions.set(sid, now + CONSUMED_TOKEN_RETENTION_MS);
+      return {
+        ok: false,
+        code: 'expired',
+        error: 'Live verification session expired. Please start a fresh scan.',
+      };
+    }
+    if (
+      pending.facilityId !== expectedFid ||
+      pending.badgeId !== expectedBid ||
+      (expected.mode && pending.mode !== expected.mode)
+    ) {
+      consumedLivenessSessions.set(sid, now + CONSUMED_TOKEN_RETENTION_MS);
+      return {
+        ok: false,
+        code: 'mismatch',
+        error: 'Live verification session does not match this staff member.',
+      };
+    }
+  }
+
+  // Mark consumed immediately (even if minted on another serverless instance after HMAC validation)
+  consumedLivenessSessions.set(sid, now + CONSUMED_TOKEN_RETENTION_MS);
+  return { ok: true };
+}
+
+/**
+ * Atomically consume a signed active-liveness challenge nonce so it cannot be replayed.
+ */
+export function consumeChallengeNonce(
+  challengeNonce: string,
+  retentionMs = CONSUMED_TOKEN_RETENTION_MS
+): { ok: boolean; error?: string } {
+  const nonce = String(challengeNonce || '').trim();
+  if (!nonce) {
+    return { ok: false, error: 'Missing biometric challenge nonce.' };
+  }
+  const now = Date.now();
+  pruneReplayMaps(now);
+  const existingExp = consumedChallengeNonces.get(nonce);
+  if (existingExp && existingExp > now) {
+    return {
+      ok: false,
+      error: 'This facial verification prompt has already been used. Please start a new scan.',
+    };
+  }
+  consumedChallengeNonces.set(nonce, now + Math.max(60_000, retentionMs));
+  return { ok: true };
+}
+
+// ─── Consecutive Failed Biometric Attempt Lockout ────────────────────────────
+
+export const MAX_CONSECUTIVE_BIOMETRIC_FAILURES = 5;
+export const BIOMETRIC_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+
+interface BiometricFailureRecord {
+  failedAttempts: number;
+  lockedUntil: number;
+  lastFailedAt: number;
+}
+
+const biometricFailures = new Map<string, BiometricFailureRecord>();
+
+export interface BiometricLockoutStatus {
+  locked: boolean;
+  failedAttempts: number;
+  remainingAttempts: number;
+  retryAfterSeconds: number;
+  lockedUntil?: string;
+}
+
+export function getBiometricLockoutStatus(
+  facilityId: string,
+  badgeId: string
+): BiometricLockoutStatus {
+  const key = bioKey(facilityId, badgeId);
+  const now = Date.now();
+  const rec = biometricFailures.get(key);
+  if (!rec) {
+    return {
+      locked: false,
+      failedAttempts: 0,
+      remainingAttempts: MAX_CONSECUTIVE_BIOMETRIC_FAILURES,
+      retryAfterSeconds: 0,
+    };
+  }
+
+  if (rec.lockedUntil > now) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000));
+    return {
+      locked: true,
+      failedAttempts: rec.failedAttempts,
+      remainingAttempts: 0,
+      retryAfterSeconds,
+      lockedUntil: new Date(rec.lockedUntil).toISOString(),
+    };
+  }
+
+  // Lockout expired — reset counter cleanly
+  if (rec.lockedUntil > 0 && rec.lockedUntil <= now) {
+    biometricFailures.delete(key);
+    return {
+      locked: false,
+      failedAttempts: 0,
+      remainingAttempts: MAX_CONSECUTIVE_BIOMETRIC_FAILURES,
+      retryAfterSeconds: 0,
+    };
+  }
+
+  return {
+    locked: false,
+    failedAttempts: rec.failedAttempts,
+    remainingAttempts: Math.max(0, MAX_CONSECUTIVE_BIOMETRIC_FAILURES - rec.failedAttempts),
+    retryAfterSeconds: 0,
+  };
+}
+
+export function recordBiometricFailure(
+  facilityId: string,
+  badgeId: string
+): BiometricLockoutStatus {
+  const key = bioKey(facilityId, badgeId);
+  const now = Date.now();
+  const prev = biometricFailures.get(key);
+  const baseCount =
+    prev && (prev.lockedUntil === 0 || prev.lockedUntil > now) ? prev.failedAttempts : 0;
+  const nextCount = baseCount + 1;
+  const shouldLock = nextCount >= MAX_CONSECUTIVE_BIOMETRIC_FAILURES;
+  const lockedUntil = shouldLock ? now + BIOMETRIC_LOCKOUT_MS : 0;
+
+  biometricFailures.set(key, {
+    failedAttempts: nextCount,
+    lockedUntil,
+    lastFailedAt: now,
+  });
+
+  if (biometricFailures.size > 4000) {
+    for (const [k, v] of biometricFailures.entries()) {
+      if (v.lockedUntil > 0 && v.lockedUntil <= now) biometricFailures.delete(k);
+    }
+  }
+
+  return {
+    locked: shouldLock,
+    failedAttempts: nextCount,
+    remainingAttempts: Math.max(0, MAX_CONSECUTIVE_BIOMETRIC_FAILURES - nextCount),
+    retryAfterSeconds: shouldLock ? Math.ceil(BIOMETRIC_LOCKOUT_MS / 1000) : 0,
+    ...(shouldLock ? { lockedUntil: new Date(lockedUntil).toISOString() } : {}),
+  };
+}
+
+export function clearBiometricFailures(facilityId: string, badgeId: string): void {
+  biometricFailures.delete(bioKey(facilityId, badgeId));
+}

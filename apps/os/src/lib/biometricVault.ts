@@ -1,7 +1,10 @@
 export interface FaceBiometricDescriptor {
-  storageMode: 'object_storage' | 'inline_vault';
+  storageMode: 'object_storage' | 'inline_vault' | 'rekognition_collection';
   objectKey?: string;
   referenceImageB64?: string;
+  rekognitionFaceId?: string;
+  rekognitionCollectionId?: string;
+  rekognitionExternalId?: string;
   enrolledAt: string;
   qualityScore?: number;
   lastUsedAt?: string;

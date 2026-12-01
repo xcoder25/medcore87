@@ -10,7 +10,7 @@ import {
   Heart, Activity, CheckCircle2, Clock, Pill,
   FileText, Search, User, ShieldCheck, AlertTriangle, Plus, X,
   BedDouble, Users, RefreshCw, Stethoscope, ChevronRight,
-  TrendingUp, Send, Check, Sparkles, Brain, Eye, UserCheck, Flame, PhoneCall, Thermometer, Wind, AlertCircle, ArrowRight
+  TrendingUp, Send, Check, Sparkles, Brain, Eye, UserCheck, Flame, PhoneCall, Thermometer, Wind, AlertCircle, ArrowRight, Pencil
 } from 'lucide-react';
 import { InBasketPanel } from '../clinical-core/InBasketPanel';
 import { SharedBedStrip } from '../beds/SharedBedStrip';
@@ -20,6 +20,7 @@ import {
   todayVisits,
   subscribeReceptionOps,
   updateVisitStatus,
+  assignVisitTriageAndDepartment,
   type ReceptionVisit,
 } from '../../lib/receptionOpsStore';
 import {
@@ -31,9 +32,13 @@ import {
 import {
   listVitals,
   saveVitals,
+  getVitalsForVisit,
   subscribeVitals,
   type VitalsRecord,
 } from '../../lib/nursingVitalsStore';
+import { RECEPTION_DEPTS } from '../../lib/receptionConstants';
+import { listStaffCards } from '../../lib/staffCardStore';
+import { pushNotification } from '../../lib/notificationEngine';
 import {
   listBeds,
   occupiedBeds,
@@ -191,16 +196,63 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
   const allVitals = useMemo(() => listVitals(facilityId), [facilityId, tick, dataVersion]);
   const sbars = useMemo(() => listSbarHandoffs(facilityId), [facilityId, tick, dataVersion]);
 
-  // Derived Metrics: Triage queue holds patients awaiting nurse assessment
+  // Derived Metrics: Triage queue holds patients awaiting nurse assessment (scoped per visit)
   const waitingVisits = useMemo(() => {
-    return visits.filter(
-      (v) =>
-        (v.status === 'waiting' || v.status === 'called') &&
-        (v.encounterStatus === 'WAITING_FOR_TRIAGE' ||
-          v.encounterStatus === 'TRIAGE_IN_PROGRESS' ||
-          !v.encounterStatus)
-    );
-  }, [visits]);
+    return visits.filter((v) => {
+      if (v.status !== 'waiting' && v.status !== 'called') return false;
+      const hasThisVisitVitals = Boolean(getVitalsForVisit(facilityId, v));
+      if (hasThisVisitVitals) return false;
+      return (
+        v.encounterStatus === 'WAITING_FOR_TRIAGE' ||
+        v.encounterStatus === 'TRIAGE_IN_PROGRESS' ||
+        !v.encounterStatus
+      );
+    });
+  }, [visits, allVitals, facilityId]);
+
+  // Visits already triaged today — vitals can only be edited (not logged twice) unless patient re-enters triage on a new visit
+  const triagedVisits = useMemo(() => {
+    return visits.filter((v) => {
+      if (v.status === 'cancelled' || v.status === 'no_show') return false;
+      return Boolean(getVitalsForVisit(facilityId, v));
+    });
+  }, [visits, allVitals, facilityId]);
+
+  const triageQueueAll = useMemo(
+    () => [...waitingVisits, ...triagedVisits],
+    [waitingVisits, triagedVisits]
+  );
+
+  const [triageQueueFilter, setTriageQueueFilter] = useState<'all' | 'pending' | 'triaged'>('all');
+
+  const visibleTriageQueue = useMemo(() => {
+    if (triageQueueFilter === 'pending') return waitingVisits;
+    if (triageQueueFilter === 'triaged') return triagedVisits;
+    return triageQueueAll;
+  }, [triageQueueFilter, waitingVisits, triagedVisits, triageQueueAll]);
+
+  const facilityDoctors = useMemo(() => {
+    const CLINICAL = new Set(['doctor', 'surgeon', 'medical_director', 'consultant']);
+    return listStaffCards()
+      .filter(
+        (c) =>
+          (c.facilityId === facilityId || !c.facilityId) &&
+          c.status === 'ACTIVE' &&
+          (CLINICAL.has((c.roleKey || '').toLowerCase()) ||
+            /doctor|surgeon|consultant|physician/i.test(c.role || c.title || ''))
+      )
+      .map((c) => c.fullName)
+      .filter(Boolean);
+  }, [facilityId, dataVersion]);
+
+  const triageDestinations = useMemo(() => {
+    const extras = ['Observation Bay', 'Inpatient Admission (Ward)', 'Isolation Unit'];
+    const base: string[] = [...RECEPTION_DEPTS];
+    for (const ex of extras) {
+      if (!base.includes(ex)) base.push(ex);
+    }
+    return base;
+  }, []);
 
   const occBeds = useMemo(() => {
     return beds.filter((b) => b.status === 'occupied' || b.status === 'isolation');
@@ -219,19 +271,28 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
   }, [orders]);
 
   // Modals state
+  const [showTriageModal, setShowTriageModal] = useState(false);
   const [triageModalPatient, setTriageModalPatient] = useState<ReceptionVisit | null>(null);
+  const [triageDestination, setTriageDestination] = useState<string>('General OPD');
+  const [triageDoctor, setTriageDoctor] = useState<string>('Any available');
   const [vitalsForm, setVitalsForm] = useState({
-    bpSystolic: '120',
-    bpDiastolic: '80',
-    pulse: '76',
-    tempC: '36.8',
-    spo2: '98',
-    respRate: '16',
-    weightKg: '68',
-    heightCm: '170',
-    glucose: '95',
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulse: '',
+    tempC: '',
+    spo2: '',
+    respRate: '',
+    weightKg: '',
+    heightCm: '',
+    glucose: '',
     notes: '',
   });
+
+  // Existing logged vitals for the currently selected triage visit (if any -> Edit Mode only)
+  const existingModalVitals = useMemo(() => {
+    if (!triageModalPatient) return undefined;
+    return getVitalsForVisit(facilityId, triageModalPatient);
+  }, [facilityId, triageModalPatient, allVitals]);
 
   const [showAddTaskModal, setShowAddTaskModal] = useState(false);
   const [newTask, setNewTask] = useState({
@@ -275,14 +336,21 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
     formType: 'nurse_triage_vitals',
     draftId: triageModalPatient?.id || nurseBadge || 'triage',
     staffBadge: nurseBadge,
-    data: { patientVisit: triageModalPatient, vitalsForm },
+    data: { patientVisit: triageModalPatient, vitalsForm, triageDestination, triageDoctor },
     isDirty: (d) => Boolean(d?.patientVisit && d?.vitalsForm?.notes?.trim()),
     onRestore: (restored) => {
       if (restored?.patientVisit && !triageModalPatient) {
         setTriageModalPatient(restored.patientVisit);
+        setShowTriageModal(true);
       }
       if (restored?.vitalsForm) {
         setVitalsForm(restored.vitalsForm);
+      }
+      if (restored?.triageDestination) {
+        setTriageDestination(restored.triageDestination);
+      }
+      if (restored?.triageDoctor) {
+        setTriageDoctor(restored.triageDoctor);
       }
       flash('✓ Unfinished triage vitals draft restored from Cloud / On-Prem.');
     },
@@ -298,48 +366,125 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
     flash(`Called ${visit.patientName} (${visit.queueNumber}) to Nursing Station.`);
   };
 
-  const handleOpenTriage = (visit: ReceptionVisit) => {
+  const populateTriageFormForVisit = (visit: ReceptionVisit | null, opts?: { markCalled?: boolean }) => {
     setTriageModalPatient(visit);
-    updateVisitStatus(visit.id, 'called');
-    reload();
-    // Pre-populate if recent vitals exist
-    const past = allVitals.find((v) => v.patientId === visit.patientId);
-    if (past) {
+    if (!visit) {
       setVitalsForm({
-        bpSystolic: past.bpSystolic ? String(past.bpSystolic) : '120',
-        bpDiastolic: past.bpDiastolic ? String(past.bpDiastolic) : '80',
-        pulse: past.pulse ? String(past.pulse) : '76',
-        tempC: past.tempC ? String(past.tempC) : '36.8',
-        spo2: past.spo2 ? String(past.spo2) : '98',
-        respRate: '16',
-        weightKg: past.weightKg ? String(past.weightKg) : '68',
-        heightCm: '170',
-        glucose: '95',
-        notes: past.notes || '',
-      });
-    } else {
-      setVitalsForm({
-        bpSystolic: '120',
-        bpDiastolic: '80',
-        pulse: '76',
-        tempC: '36.8',
-        spo2: '98',
-        respRate: '16',
-        weightKg: '68',
-        heightCm: '170',
-        glucose: '95',
+        bpSystolic: '',
+        bpDiastolic: '',
+        pulse: '',
+        tempC: '',
+        spo2: '',
+        respRate: '',
+        weightKg: '',
+        heightCm: '',
+        glucose: '',
         notes: '',
       });
+      setTriageDestination('General OPD');
+      setTriageDoctor('Any available');
+      return;
     }
+
+    const visitVitals = getVitalsForVisit(facilityId, visit);
+    if (visitVitals) {
+      // Edit mode: strictly load THIS visit's logged vitals & routing destination
+      setVitalsForm({
+        bpSystolic: visitVitals.bpSystolic !== undefined ? String(visitVitals.bpSystolic) : '',
+        bpDiastolic: visitVitals.bpDiastolic !== undefined ? String(visitVitals.bpDiastolic) : '',
+        pulse: visitVitals.pulse !== undefined ? String(visitVitals.pulse) : '',
+        tempC: visitVitals.tempC !== undefined ? String(visitVitals.tempC) : '',
+        spo2: visitVitals.spo2 !== undefined ? String(visitVitals.spo2) : '',
+        respRate: visitVitals.respRate !== undefined ? String(visitVitals.respRate) : '',
+        weightKg: visitVitals.weightKg !== undefined ? String(visitVitals.weightKg) : '',
+        heightCm: visitVitals.heightCm !== undefined ? String(visitVitals.heightCm) : '',
+        glucose: visitVitals.glucoseMgDl !== undefined ? String(visitVitals.glucoseMgDl) : '',
+        notes: visitVitals.notes || '',
+      });
+      const routedDept =
+        visitVitals.routedDepartment ||
+        (visit.department && visit.department !== 'Triage' && visit.department !== 'OPD'
+          ? visit.department
+          : 'General OPD');
+      setTriageDestination(routedDept);
+      const routedDoc =
+        visitVitals.routedDoctor ||
+        (visit.doctor && visit.doctor !== 'Triage Nurse' ? visit.doctor : 'Any available');
+      setTriageDoctor(routedDoc);
+    } else {
+      // New triage entry for this visit
+      if (opts?.markCalled && visit.status === 'waiting') {
+        updateVisitStatus(visit.id, 'called');
+        reload();
+      }
+      setVitalsForm({
+        bpSystolic: '',
+        bpDiastolic: '',
+        pulse: '',
+        tempC: '',
+        spo2: '',
+        respRate: '',
+        weightKg: '',
+        heightCm: '',
+        glucose: '',
+        notes: '',
+      });
+      const defaultDept =
+        visit.department && visit.department !== 'Triage' && visit.department !== 'OPD'
+          ? visit.department
+          : 'General OPD';
+      setTriageDestination(defaultDept);
+      const defaultDoc =
+        visit.doctor && visit.doctor !== 'Triage Nurse' ? visit.doctor : 'Any available';
+      setTriageDoctor(defaultDoc);
+    }
+  };
+
+  const handleOpenTriage = (visit: ReceptionVisit) => {
+    populateTriageFormForVisit(visit, { markCalled: true });
+    setShowTriageModal(true);
+  };
+
+  const handleOpenQuickTriage = () => {
+    setActiveTool('queue');
+    populateTriageFormForVisit(null);
+    setShowTriageModal(true);
   };
 
   const handleSaveVitals = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!triageModalPatient) return;
+    if (!triageModalPatient) {
+      flash('Please select a patient from your triage queue first.');
+      return;
+    }
+    const destination = (triageDestination || '').trim();
+    if (!destination) {
+      flash('Please select where to send the patient.');
+      return;
+    }
+
+    const existingForVisit = getVitalsForVisit(facilityId, triageModalPatient);
+    const isEditing = Boolean(existingForVisit);
+
+    const summaryStr = [
+      vitalsForm.bpSystolic && vitalsForm.bpDiastolic
+        ? `BP ${vitalsForm.bpSystolic}/${vitalsForm.bpDiastolic}`
+        : '',
+      vitalsForm.pulse ? `HR ${vitalsForm.pulse}` : '',
+      vitalsForm.tempC ? `${vitalsForm.tempC}°C` : '',
+      vitalsForm.spo2 ? `SpO₂ ${vitalsForm.spo2}%` : '',
+      vitalsForm.respRate ? `RR ${vitalsForm.respRate}` : '',
+      `NEWS2 ${liveNews2.score}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
     const saved = saveVitals({
       facilityId,
       patientId: triageModalPatient.patientId,
+      visitId: triageModalPatient.id,
+      encounterId: triageModalPatient.encounterId,
+      existingVitalsId: existingForVisit?.id,
       hospitalNumber: triageModalPatient.hospitalNumber,
       patientName: triageModalPatient.patientName,
       bpSystolic: Number(vitalsForm.bpSystolic) || undefined,
@@ -347,22 +492,68 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
       pulse: Number(vitalsForm.pulse) || undefined,
       tempC: Number(vitalsForm.tempC) || undefined,
       spo2: Number(vitalsForm.spo2) || undefined,
+      respRate: Number(vitalsForm.respRate) || undefined,
       weightKg: Number(vitalsForm.weightKg) || undefined,
+      heightCm: Number(vitalsForm.heightCm) || undefined,
+      glucoseMgDl: Number(vitalsForm.glucose) || undefined,
+      routedDepartment: destination,
+      routedDoctor: triageDoctor,
       notes: vitalsForm.notes.trim() || `NEWS2 Score: ${liveNews2.score} (${liveNews2.risk} Risk)`,
       recordedBy: `${nurseName} (${nurseBadge})`,
     });
 
-    // Notify doctor desk & update OPD stage
+    // Route visit to selected department & clinician
+    assignVisitTriageAndDepartment({
+      visitId: triageModalPatient.id,
+      facilityId,
+      department: destination,
+      doctor: triageDoctor,
+      triageUrgency: saved.urgency,
+      vitalsSummary: summaryStr,
+      vitalsBp:
+        vitalsForm.bpSystolic && vitalsForm.bpDiastolic
+          ? `${vitalsForm.bpSystolic}/${vitalsForm.bpDiastolic}`
+          : undefined,
+      vitalsPulse: Number(vitalsForm.pulse) || undefined,
+      vitalsTemp: Number(vitalsForm.tempC) || undefined,
+      vitalsSpo2: Number(vitalsForm.spo2) || undefined,
+      vitalsWeight: Number(vitalsForm.weightKg) || undefined,
+      triagedBy: `${nurseName} (${nurseBadge})`,
+    });
+
+    // Notify attending clinicians in the destination department
+    try {
+      pushNotification({
+        facilityId,
+        level: saved.urgency === 'critical' ? 'critical' : 'important',
+        title: isEditing
+          ? 'Triage Vitals Updated'
+          : saved.urgency === 'critical'
+            ? '🚨 STAT: Critical Triaged Patient'
+            : 'Triaged Patient Routed',
+        body: `${triageModalPatient.patientName} (${triageModalPatient.hospitalNumber}) sent to ${destination}${triageDoctor !== 'Any available' ? ` (Dr. ${triageDoctor.replace(/^Dr\.?\s*/i, '')})` : ''} · ${summaryStr}`,
+        module: 'doctor-portal',
+        roleHint: 'doctor',
+        targetStaff: triageDoctor !== 'Any available' ? triageDoctor : undefined,
+      });
+    } catch {
+      /* ignore */
+    }
+
+    // Notify doctor & reception boards via realtime OPD stage bus
     broadcastOpdStage('medcore_doctor', {
       facilityId,
       patientId: triageModalPatient.patientId,
+      visitId: triageModalPatient.id,
       hospitalNumber: triageModalPatient.hospitalNumber,
       patientName: triageModalPatient.patientName,
       queueNumber: triageModalPatient.queueNumber,
-      department: triageModalPatient.department,
+      department: destination,
+      doctor: triageDoctor,
       stage: 'vitals_done',
+      edited: isEditing,
       urgency: saved.urgency,
-      vitalsSummary: saved.urgency,
+      vitalsSummary: summaryStr,
       vitals: {
         bp: `${vitalsForm.bpSystolic}/${vitalsForm.bpDiastolic}`,
         hr: vitalsForm.pulse,
@@ -371,17 +562,29 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
       },
     });
 
-    updateVisitStatus(triageModalPatient.id, 'waiting');
+    broadcastOpdStage('medcore_reception', {
+      facilityId,
+      patientId: triageModalPatient.patientId,
+      visitId: triageModalPatient.id,
+      stage: 'vitals_done',
+      department: destination,
+      urgency: saved.urgency,
+    });
+
     reload();
 
     emitLiveAction(
-      `Vitals logged for ${triageModalPatient.patientName} · BP ${vitalsForm.bpSystolic}/${vitalsForm.bpDiastolic} · SpO2 ${vitalsForm.spo2}%`,
+      `${isEditing ? 'Vitals updated' : 'Vitals logged'} for ${triageModalPatient.patientName} · BP ${vitalsForm.bpSystolic}/${vitalsForm.bpDiastolic} · Sent to ${destination}`,
       { module: 'triage' }
     );
 
+    const savedPatientName = triageModalPatient.patientName;
+    setShowTriageModal(false);
     setTriageModalPatient(null);
     void vitalsDraft.clearCurrentDraft();
-    flash(`Vitals saved for ${triageModalPatient.patientName}. Routed to Doctor consult queue.`);
+    flash(
+      `${isEditing ? 'Vitals updated' : 'Vitals saved'} for ${savedPatientName} and routed to ${destination}${triageDoctor !== 'Any available' ? ` (Dr. ${triageDoctor.replace(/^Dr\.?\s*/i, '')})` : ''}.`
+    );
   };
 
   const handleSignAdministration = (item: NursingCareItem) => {
@@ -677,14 +880,7 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
           <button
             type="button"
             className="mc-btn-live"
-            onClick={() => {
-              setActiveTool('queue');
-              if (waitingVisits.length > 0) {
-                handleOpenTriage(waitingVisits[0]);
-              } else {
-                flash('Select a patient from the OPD Queue below to log vitals.');
-              }
-            }}
+            onClick={handleOpenQuickTriage}
             style={{
               border: `1px solid ${C.border}`,
               borderRadius: 14,
@@ -704,7 +900,7 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
               <Heart size={20} />
             </div>
             <div style={{ fontSize: 12, fontWeight: 700, color: C.text }}>Triage / Vitals</div>
-            <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>Log OPD Patient</div>
+            <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>Select Queue Patient</div>
           </button>
 
           {/* Action 2: e-MAR Medication Pass */}
@@ -1222,7 +1418,33 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 4, background: '#F1F5F9', padding: 3, borderRadius: 8 }}>
+                {([
+                  { key: 'all', label: `All (${triageQueueAll.length})` },
+                  { key: 'pending', label: `Awaiting Vitals (${waitingVisits.length})` },
+                  { key: 'triaged', label: `Triaged Today (${triagedVisits.length})` },
+                ] as const).map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setTriageQueueFilter(f.key)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 6,
+                      border: 'none',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: triageQueueFilter === f.key ? '#FFF' : 'transparent',
+                      color: triageQueueFilter === f.key ? C.blue : C.muted,
+                      boxShadow: triageQueueFilter === f.key ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
               {waitingVisits.length > 0 && (
                 <button
                   type="button"
@@ -1248,7 +1470,7 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
             </div>
           </div>
 
-          {waitingVisits.length === 0 ? (
+          {visibleTriageQueue.length === 0 ? (
             <div style={{
               padding: '48px 24px',
               textAlign: 'center',
@@ -1258,10 +1480,14 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
             }}>
               <Users size={36} color={C.muted} style={{ margin: '0 auto 10px', opacity: 0.6 }} />
               <div style={{ fontSize: 14, fontWeight: 700, color: C.text }}>
-                OPD Triage Queue is Clear
+                {triageQueueFilter === 'triaged'
+                  ? 'No Triaged Patients Recorded Today Yet'
+                  : 'OPD Triage Queue is Clear'}
               </div>
               <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>
-                New reception check-ins appear here automatically in real time.
+                {triageQueueFilter === 'triaged'
+                  ? 'Logged triage vitals will appear here and can be edited if needed.'
+                  : 'New reception check-ins appear here automatically in real time.'}
               </div>
             </div>
           ) : (
@@ -1272,7 +1498,7 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                     <th>Queue #</th>
                     <th>Patient Name</th>
                     <th>Hospital Number</th>
-                    <th>Department</th>
+                    <th>Destination / Dept</th>
                     <th>Wait Time</th>
                     <th>Assigned Clinician</th>
                     <th>Status</th>
@@ -1280,10 +1506,11 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                   </tr>
                 </thead>
                 <tbody>
-                  {waitingVisits.map((v) => {
+                  {visibleTriageQueue.map((v) => {
                     const mins = waitMins(v.checkedInAt);
                     const isLongWait = mins >= 15;
-                    const hasVitals = allVitals.some((vit) => vit.patientId === v.patientId);
+                    const visitVitals = getVitalsForVisit(facilityId, v);
+                    const hasVitals = Boolean(visitVitals);
 
                     return (
                       <tr key={v.id}>
@@ -1301,35 +1528,41 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                         </td>
                         <td>
                           <div style={{ fontWeight: 700, color: C.text }}>{v.patientName}</div>
-                          <div style={{ fontSize: 11, color: C.muted }}>{v.visitType}</div>
+                          <div style={{ fontSize: 11, color: C.muted }}>
+                            {v.visitType}
+                            {hasVitals && visitVitals?.bpSystolic && visitVitals?.bpDiastolic
+                              ? ` · BP ${visitVitals.bpSystolic}/${visitVitals.bpDiastolic}${visitVitals.tempC ? ` · ${visitVitals.tempC}°C` : ''}`
+                              : ''}
+                          </div>
                         </td>
                         <td style={{ fontWeight: 600, color: '#334155' }}>{v.hospitalNumber}</td>
                         <td>
                           <span style={{
-                            background: '#F1F5F9',
+                            background: hasVitals ? '#F0FDF4' : '#F1F5F9',
+                            color: hasVitals ? '#047857' : '#334155',
                             padding: '3px 8px',
                             borderRadius: 6,
                             fontSize: 11,
-                            fontWeight: 600,
+                            fontWeight: 700,
                           }}>
-                            {v.department}
+                            {hasVitals ? `→ ${visitVitals?.routedDepartment || v.department}` : v.department}
                           </span>
                         </td>
                         <td>
                           <span style={{
                             fontSize: 12,
                             fontWeight: 700,
-                            color: isLongWait ? '#DC2626' : C.text,
+                            color: !hasVitals && isLongWait ? '#DC2626' : C.text,
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 4,
                           }}>
-                            <Clock size={12} color={isLongWait ? '#DC2626' : C.muted} />
+                            <Clock size={12} color={!hasVitals && isLongWait ? '#DC2626' : C.muted} />
                             {mins} mins
                           </span>
                         </td>
                         <td style={{ fontSize: 12, color: '#334155' }}>
-                          {v.doctor || 'General Pool'}
+                          {visitVitals?.routedDoctor || v.doctor || 'Any available'}
                         </td>
                         <td>
                           <span style={{
@@ -1337,31 +1570,37 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                             fontWeight: 700,
                             padding: '3px 8px',
                             borderRadius: 6,
-                            background: v.status === 'called' ? '#ECFDF5' : hasVitals ? '#F0FDF4' : '#EFF6FF',
-                            color: v.status === 'called' ? '#047857' : hasVitals ? '#16A34A' : '#1D4ED8',
+                            background: hasVitals ? '#ECFDF5' : v.status === 'called' ? '#FEF3C7' : '#EFF6FF',
+                            color: hasVitals ? '#047857' : v.status === 'called' ? '#B45309' : '#1D4ED8',
                           }}>
-                            {v.status === 'called' ? 'Called to Triage' : hasVitals ? 'Vitals Recorded' : 'Waiting for Vitals'}
+                            {hasVitals
+                              ? (visitVitals?.editCount ? 'Vitals Logged (Edited)' : 'Vitals Logged')
+                              : v.status === 'called'
+                                ? 'Called to Triage'
+                                : 'Waiting for Vitals'}
                           </span>
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: 6 }}>
-                            <button
-                              type="button"
-                              className="mc-btn-live"
-                              onClick={() => handleCallPatient(v)}
-                              style={{
-                                padding: '5px 10px',
-                                borderRadius: 8,
-                                border: '1px solid #CBD5E1',
-                                background: '#FFF',
-                                fontSize: 11,
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                color: C.text,
-                              }}
-                            >
-                              Call
-                            </button>
+                            {!hasVitals && (
+                              <button
+                                type="button"
+                                className="mc-btn-live"
+                                onClick={() => handleCallPatient(v)}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: 8,
+                                  border: '1px solid #CBD5E1',
+                                  background: '#FFF',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  color: C.text,
+                                }}
+                              >
+                                Call
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="mc-btn-live"
@@ -1369,9 +1608,9 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                               style={{
                                 padding: '5px 12px',
                                 borderRadius: 8,
-                                border: 'none',
-                                background: '#2563EB',
-                                color: '#FFF',
+                                border: hasVitals ? '1px solid #0D9488' : 'none',
+                                background: hasVitals ? '#F0FDFA' : '#2563EB',
+                                color: hasVitals ? '#0F766E' : '#FFF',
                                 fontSize: 11,
                                 fontWeight: 700,
                                 cursor: 'pointer',
@@ -1380,7 +1619,15 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                                 gap: 4,
                               }}
                             >
-                              <Heart size={12} /> Log Vitals
+                              {hasVitals ? (
+                                <>
+                                  <Pencil size={12} /> Edit Vitals
+                                </>
+                              ) : (
+                                <>
+                                  <Heart size={12} /> Log Vitals
+                                </>
+                              )}
                             </button>
                           </div>
                         </td>
@@ -2031,196 +2278,482 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
       )}
 
       {/* ── MODAL: RAPID VITALS & OPD TRIAGE ENTRY ─────────────────────────────────── */}
-      {triageModalPatient && (
+      {showTriageModal && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 99999,
           background: 'rgba(15,23,42,0.65)', backdropFilter: 'blur(4px)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
         }}>
           <div style={{
-            background: '#FFFFFF', borderRadius: 16, width: '100%', maxWidth: 580,
+            background: '#FFFFFF', borderRadius: 16, width: '100%', maxWidth: 640,
+            maxHeight: '92vh', display: 'flex', flexDirection: 'column',
             boxShadow: '0 24px 60px rgba(0,0,0,0.3)', overflow: 'hidden',
           }}>
             <div style={{
               background: '#0B1220', color: '#FFF', padding: '16px 20px',
               display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+              flexShrink: 0,
             }}>
               <div>
-                <div style={{ fontSize: 16, fontWeight: 800 }}>
-                  OPD Triage & Vital Signs Entry
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 16, fontWeight: 800 }}>
+                    OPD Triage & Vital Signs Entry
+                  </span>
+                  {existingModalVitals && (
+                    <span style={{
+                      fontSize: 10, fontWeight: 800, textTransform: 'uppercase',
+                      background: '#0D9488', color: '#FFF', padding: '2px 8px', borderRadius: 999,
+                    }}>
+                      Edit Mode
+                    </span>
+                  )}
                 </div>
-                <div style={{ fontSize: 12, color: '#94A3B8' }}>
-                  {triageModalPatient.patientName} · Queue {triageModalPatient.queueNumber} · {triageModalPatient.hospitalNumber}
+                <div style={{ fontSize: 12, color: '#94A3B8', marginTop: 2 }}>
+                  {triageModalPatient
+                    ? `${triageModalPatient.patientName} · Queue ${triageModalPatient.queueNumber} · ${triageModalPatient.hospitalNumber}`
+                    : 'Select a patient from your OPD triage queue below to log or edit vitals'}
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setTriageModalPatient(null)}
+                onClick={() => {
+                  setShowTriageModal(false);
+                  setTriageModalPatient(null);
+                }}
                 style={{ background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer' }}
               >
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleSaveVitals} style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {/* NEWS2 Score Ribbon */}
+            <form
+              onSubmit={handleSaveVitals}
+              style={{
+                padding: 20, display: 'flex', flexDirection: 'column', gap: 14,
+                overflowY: 'auto',
+              }}
+            >
+              {/* Triage Queue Patient Selector */}
               <div style={{
-                background: `${liveNews2.color}15`,
-                border: `1px solid ${liveNews2.color}40`,
-                padding: '10px 14px',
-                borderRadius: 10,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
+                background: '#F8FAFC',
+                border: `1.5px solid ${triageModalPatient ? '#CBD5E1' : '#3B82F6'}`,
+                borderRadius: 12,
+                padding: '12px 14px',
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Activity size={18} color={liveNews2.color} />
-                  <div>
-                    <div style={{ fontSize: 12, fontWeight: 800, color: liveNews2.color }}>
-                      National Early Warning Score (NEWS2): {liveNews2.score}
-                    </div>
-                    <div style={{ fontSize: 11, color: C.muted }}>
-                      Clinical Risk: {liveNews2.risk}
-                    </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label
+                    htmlFor="triage-queue-patient-select"
+                    style={{ fontSize: 11, fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.03em' }}
+                  >
+                    Patient in Triage Queue *
+                  </label>
+                  <span style={{ fontSize: 11, color: C.muted, fontWeight: 600 }}>
+                    {waitingVisits.length} awaiting · {triagedVisits.length} triaged today
+                  </span>
+                </div>
+
+                {triageQueueAll.length === 0 ? (
+                  <div style={{
+                    padding: '10px 12px', borderRadius: 8, background: '#FFF',
+                    border: `1px dashed ${C.border}`, fontSize: 12, color: C.muted,
+                  }}>
+                    No patients are currently in your OPD triage queue. New Reception check-ins appear here in real time.
+                  </div>
+                ) : (
+                  <select
+                    id="triage-queue-patient-select"
+                    required
+                    value={triageModalPatient?.id || ''}
+                    onChange={(e) => {
+                      const picked = triageQueueAll.find((v) => v.id === e.target.value) || null;
+                      populateTriageFormForVisit(picked, { markCalled: true });
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      border: `1px solid ${C.border}`,
+                      background: '#FFFFFF',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: C.text,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <option value="">— Select a patient from your triage queue —</option>
+                    {waitingVisits.length > 0 && (
+                      <optgroup label={`Awaiting Triage Vitals (${waitingVisits.length})`}>
+                        {waitingVisits.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            [{v.queueNumber}] {v.patientName} ({v.hospitalNumber}) · {v.department} · Waiting {waitMins(v.checkedInAt)}m
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {triagedVisits.length > 0 && (
+                      <optgroup label={`Already Triaged This Visit — Edit Only (${triagedVisits.length})`}>
+                        {triagedVisits.map((v) => {
+                          const existing = getVitalsForVisit(facilityId, v);
+                          const dest = existing?.routedDepartment || v.department;
+                          return (
+                            <option key={v.id} value={v.id}>
+                              [{v.queueNumber}] {v.patientName} ({v.hospitalNumber}) · Vitals Logged → {dest} [Edit]
+                            </option>
+                          );
+                        })}
+                      </optgroup>
+                    )}
+                  </select>
+                )}
+              </div>
+
+              {/* Edit-Only Guard Banner when vitals are already logged for this triage visit */}
+              {triageModalPatient && existingModalVitals && (
+                <div style={{
+                  background: '#F0FDFA',
+                  border: '1.5px solid #5EEAD4',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                }}>
+                  <Pencil size={16} color="#0F766E" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <div style={{ fontSize: 12, color: '#115E59', lineHeight: 1.45 }}>
+                    <strong>Editing Existing Vitals (Duplicate Logging Blocked):</strong>{' '}
+                    Vitals for <strong>{triageModalPatient.patientName}</strong> were already logged for this triage visit at{' '}
+                    {new Date(existingModalVitals.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {existingModalVitals.recordedBy ? ` by ${existingModalVitals.recordedBy}` : ''}.
+                    Saving updates this record instead of creating a duplicate. A fresh vital entry is only allowed when the patient enters triage again on another visit or day.
                   </div>
                 </div>
-                <span style={{
-                  background: liveNews2.color, color: '#FFF',
-                  padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800,
+              )}
+
+              {!triageModalPatient ? (
+                <div style={{
+                  padding: '28px 16px',
+                  textAlign: 'center',
+                  background: '#F8FAFC',
+                  borderRadius: 12,
+                  border: `1px dashed ${C.border}`,
+                  color: C.muted,
+                  fontSize: 13,
                 }}>
-                  {liveNews2.risk.toUpperCase()} RISK
-                </span>
-              </div>
+                  Select a patient in your triage queue above to enter vital signs and choose where to send them.
+                </div>
+              ) : (
+                <>
+                  {/* NEWS2 Score Ribbon & Quick Preset */}
+                  <div style={{
+                    background: `${liveNews2.color}15`,
+                    border: `1px solid ${liveNews2.color}40`,
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Activity size={18} color={liveNews2.color} />
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 800, color: liveNews2.color }}>
+                          National Early Warning Score (NEWS2): {liveNews2.score}
+                        </div>
+                        <div style={{ fontSize: 11, color: C.muted }}>
+                          Clinical Risk: {liveNews2.risk}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {!existingModalVitals && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVitalsForm((prev) => ({
+                              ...prev,
+                              bpSystolic: '120',
+                              bpDiastolic: '80',
+                              pulse: '76',
+                              tempC: '36.8',
+                              spo2: '98',
+                              respRate: '16',
+                            }))
+                          }
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: 6,
+                            border: `1px solid ${C.border}`,
+                            background: '#FFFFFF',
+                            color: C.text,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Normal Adult Preset
+                        </button>
+                      )}
+                      <span style={{
+                        background: liveNews2.color, color: '#FFF',
+                        padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800,
+                      }}>
+                        {liveNews2.risk.toUpperCase()} RISK
+                      </span>
+                    </div>
+                  </div>
 
-              {/* Vitals Input Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    BP Systolic (mmHg)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={vitalsForm.bpSystolic}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, bpSystolic: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    BP Diastolic (mmHg)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={vitalsForm.bpDiastolic}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, bpDiastolic: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Heart Rate (bpm)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={vitalsForm.pulse}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, pulse: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
+                  {/* Vitals Input Grid */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        BP Systolic (mmHg) *
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        placeholder="120"
+                        value={vitalsForm.bpSystolic}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, bpSystolic: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        BP Diastolic (mmHg) *
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        placeholder="80"
+                        value={vitalsForm.bpDiastolic}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, bpDiastolic: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Heart Rate (bpm) *
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        placeholder="76"
+                        value={vitalsForm.pulse}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, pulse: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
 
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Temp (°C)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={vitalsForm.tempC}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, tempC: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    SpO2 (%)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={vitalsForm.spo2}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, spo2: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Resp Rate (/min)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={vitalsForm.respRate}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, respRate: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
-                  />
-                </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Temp (°C) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        required
+                        placeholder="36.8"
+                        value={vitalsForm.tempC}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, tempC: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        SpO2 (%) *
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        placeholder="98"
+                        value={vitalsForm.spo2}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, spo2: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Resp Rate (/min) *
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        placeholder="16"
+                        value={vitalsForm.respRate}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, respRate: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13, fontWeight: 700 }}
+                      />
+                    </div>
 
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Weight (kg)
-                  </label>
-                  <input
-                    type="number"
-                    value={vitalsForm.weightKg}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, weightKg: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Blood Glucose (mg/dL)
-                  </label>
-                  <input
-                    type="number"
-                    value={vitalsForm.glucose}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, glucose: e.target.value })}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13 }}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                    Duty Nurse
-                  </label>
-                  <input
-                    type="text"
-                    disabled
-                    value={nurseName}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, background: '#F1F5F9', fontSize: 12 }}
-                  />
-                </div>
-              </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Weight (kg)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        placeholder="68"
+                        value={vitalsForm.weightKg}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, weightKg: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Blood Glucose (mg/dL)
+                      </label>
+                      <input
+                        type="number"
+                        placeholder="95"
+                        value={vitalsForm.glucose}
+                        onChange={(e) => setVitalsForm({ ...vitalsForm, glucose: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 13 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                        Duty Nurse
+                      </label>
+                      <input
+                        type="text"
+                        disabled
+                        value={nurseName}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, background: '#F1F5F9', fontSize: 12 }}
+                      />
+                    </div>
+                  </div>
 
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
-                  Triage Notes / Observations
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="e.g. Patient alert, oriented x3, complains of severe fever since last night"
-                  value={vitalsForm.notes}
-                  onChange={(e) => setVitalsForm({ ...vitalsForm, notes: e.target.value })}
-                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 12, resize: 'none' }}
-                />
-              </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 700, color: C.muted, display: 'block', marginBottom: 4 }}>
+                      Triage Notes / Observations
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="e.g. Patient alert, oriented x3, complains of severe fever since last night"
+                      value={vitalsForm.notes}
+                      onChange={(e) => setVitalsForm({ ...vitalsForm, notes: e.target.value })}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 12, resize: 'none' }}
+                    />
+                  </div>
+
+                  {/* Destination / Routing Selector: Where to send the patient */}
+                  <div style={{
+                    background: 'linear-gradient(135deg, #F0F9FF 0%, #E0F2FE 100%)',
+                    border: '1.5px solid #7DD3FC',
+                    borderRadius: 12,
+                    padding: '12px 14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <span style={{ fontSize: 12, fontWeight: 800, color: '#0369A1', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <Send size={14} /> Where to Send Patient (Destination &amp; Clinician) *
+                      </span>
+                      {liveNews2.risk === 'High' && triageDestination !== 'Emergency' && (
+                        <button
+                          type="button"
+                          onClick={() => setTriageDestination('Emergency')}
+                          style={{
+                            padding: '3px 9px',
+                            borderRadius: 999,
+                            border: 'none',
+                            background: '#DC2626',
+                            color: '#FFF',
+                            fontSize: 10,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          High NEWS2 → Route to Emergency
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <div>
+                        <label
+                          htmlFor="triage-destination-select"
+                          style={{ fontSize: 11, fontWeight: 800, color: '#0369A1', display: 'block', marginBottom: 4 }}
+                        >
+                          Send Patient To (Department / Unit) *
+                        </label>
+                        <select
+                          id="triage-destination-select"
+                          required
+                          value={triageDestination}
+                          onChange={(e) => setTriageDestination(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: '1.5px solid #38BDF8',
+                            background: '#FFFFFF',
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: '#0F172A',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {triageDestinations.map((dept) => (
+                            <option key={dept} value={dept}>
+                              {dept}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="triage-doctor-select"
+                          style={{ fontSize: 11, fontWeight: 800, color: '#0369A1', display: 'block', marginBottom: 4 }}
+                        >
+                          Assign Doctor / Clinician
+                        </label>
+                        <select
+                          id="triage-doctor-select"
+                          value={triageDoctor}
+                          onChange={(e) => setTriageDoctor(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: '1.5px solid #38BDF8',
+                            background: '#FFFFFF',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: '#0F172A',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <option value="Any available">Any Available Doctor ({triageDestination} Pool)</option>
+                          {facilityDoctors.map((doc) => (
+                            <option key={doc} value={doc}>
+                              Dr. {doc.replace(/^Dr\.?\s*/i, '')}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: 11, color: '#0369A1', fontWeight: 600 }}>
+                      Patient <strong>{triageModalPatient.patientName}</strong> will be routed to{' '}
+                      <strong>{triageDestination}</strong>
+                      {triageDoctor !== 'Any available' ? ` (Dr. ${triageDoctor.replace(/^Dr\.?\s*/i, '')})` : ' (Open Pool)'}.
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
                 <button
                   type="button"
-                  onClick={() => setTriageModalPatient(null)}
+                  onClick={() => {
+                    setShowTriageModal(false);
+                    setTriageModalPatient(null);
+                  }}
                   style={{
                     padding: '8px 16px', borderRadius: 8, border: `1px solid ${C.border}`,
                     background: '#FFF', fontWeight: 700, fontSize: 13, cursor: 'pointer',
@@ -2230,13 +2763,24 @@ export const NurseDeskHome: React.FC<Props> = ({ session, onNavigate, initialToo
                 </button>
                 <button
                   type="submit"
+                  disabled={!triageModalPatient || !triageDestination}
                   style={{
                     padding: '8px 20px', borderRadius: 8, border: 'none',
-                    background: '#2563EB', color: '#FFF', fontWeight: 700, fontSize: 13, cursor: 'pointer',
+                    background: !triageModalPatient ? '#94A3B8' : existingModalVitals ? '#0D9488' : '#2563EB',
+                    color: '#FFF', fontWeight: 700, fontSize: 13,
+                    cursor: !triageModalPatient ? 'not-allowed' : 'pointer',
                     display: 'inline-flex', alignItems: 'center', gap: 6,
                   }}
                 >
-                  <CheckCircle2 size={16} /> Save Vitals & Forward to Doctor
+                  {existingModalVitals ? (
+                    <>
+                      <Pencil size={15} /> Update Vitals &amp; Send to {triageDestination}
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={16} /> Save Vitals &amp; Send to {triageDestination}
+                    </>
+                  )}
                 </button>
               </div>
             </form>

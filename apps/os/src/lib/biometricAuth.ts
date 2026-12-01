@@ -114,6 +114,8 @@ export async function requestFaceAuthChallenge(params: {
   ok: boolean;
   notEnrolled?: boolean;
   biometricUnavailable?: boolean;
+  locked?: boolean;
+  retryAfterSeconds?: number;
   challengeToken?: string;
   prompt?: FaceLivenessPrompt;
   promptLabel?: string;
@@ -138,6 +140,8 @@ export async function requestFaceAuthChallenge(params: {
       ok?: boolean;
       notEnrolled?: boolean;
       biometricUnavailable?: boolean;
+      locked?: boolean;
+      retryAfterSeconds?: number;
       challengeToken?: string;
       prompt?: FaceLivenessPrompt;
       promptLabel?: string;
@@ -149,6 +153,8 @@ export async function requestFaceAuthChallenge(params: {
         ok: false,
         notEnrolled: res.status === 404 || Boolean(json.notEnrolled),
         biometricUnavailable: res.status === 503 || Boolean(json.biometricUnavailable),
+        locked: res.status === 423 || Boolean(json.locked),
+        retryAfterSeconds: json.retryAfterSeconds,
         error: json.error || 'Could not start facial liveness challenge.',
       };
     }
@@ -173,7 +179,19 @@ export async function verifyStaffFaceBiometric(params: {
   challengeImageBase64: string;
   neutralFaceVector?: number[];
   challengeFaceVector?: number[];
-}): Promise<{ ok: boolean; verified?: boolean; notEnrolled?: boolean; biometricUnavailable?: boolean; similarity?: number; mfaToken?: string; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  verified?: boolean;
+  notEnrolled?: boolean;
+  biometricUnavailable?: boolean;
+  locked?: boolean;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
+  remainingAttempts?: number;
+  similarity?: number;
+  mfaToken?: string;
+  error?: string;
+}> {
   try {
     const res = await fetchWithTimeout(
       '/api/auth/biometric',
@@ -199,6 +217,10 @@ export async function verifyStaffFaceBiometric(params: {
       verified?: boolean;
       notEnrolled?: boolean;
       biometricUnavailable?: boolean;
+      locked?: boolean;
+      rateLimited?: boolean;
+      retryAfterSeconds?: number;
+      remainingAttempts?: number;
       similarity?: number;
       mfaToken?: string;
       error?: string;
@@ -209,6 +231,10 @@ export async function verifyStaffFaceBiometric(params: {
         verified: false,
         notEnrolled: res.status === 404 || Boolean(json.notEnrolled),
         biometricUnavailable: res.status === 503 || Boolean(json.biometricUnavailable),
+        locked: res.status === 423 || Boolean(json.locked),
+        rateLimited: res.status === 429 || Boolean(json.rateLimited),
+        retryAfterSeconds: json.retryAfterSeconds,
+        remainingAttempts: json.remainingAttempts,
         error: json.error || 'Facial biometric verification did not match.',
       };
     }
@@ -290,6 +316,9 @@ export interface LiveLivenessSessionStartResult {
   ok: boolean;
   available: boolean;
   notEnrolled?: boolean;
+  locked?: boolean;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
   sessionId?: string;
   region?: string;
   livenessToken?: string;
@@ -317,6 +346,9 @@ export async function startLiveLivenessSession(params: {
         ok: false,
         available: false,
         notEnrolled: res.status === 404 || Boolean(json.notEnrolled),
+        locked: res.status === 423 || Boolean(json.locked),
+        rateLimited: res.status === 429 || Boolean(json.rateLimited),
+        retryAfterSeconds: json.retryAfterSeconds,
         error: json.error || 'Could not start live verification.',
       };
     }
@@ -342,6 +374,11 @@ export async function completeLiveLivenessSession(params: {
 }): Promise<{
   ok: boolean;
   notEnrolled?: boolean;
+  locked?: boolean;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
+  remainingAttempts?: number;
+  feedbackHint?: string;
   enrolled?: boolean;
   enrolledAt?: string;
   verified?: boolean;
@@ -363,6 +400,11 @@ export async function completeLiveLivenessSession(params: {
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       notEnrolled?: boolean;
+      locked?: boolean;
+      rateLimited?: boolean;
+      retryAfterSeconds?: number;
+      remainingAttempts?: number;
+      feedbackHint?: string;
       enrolled?: boolean;
       enrolledAt?: string;
       verified?: boolean;
@@ -375,6 +417,11 @@ export async function completeLiveLivenessSession(params: {
       return {
         ok: false,
         notEnrolled: res.status === 404 || Boolean(json.notEnrolled),
+        locked: res.status === 423 || Boolean(json.locked),
+        rateLimited: res.status === 429 || Boolean(json.rateLimited),
+        retryAfterSeconds: json.retryAfterSeconds,
+        remainingAttempts: json.remainingAttempts,
+        feedbackHint: json.feedbackHint,
         error: json.error || 'Live facial verification did not pass.',
       };
     }

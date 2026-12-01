@@ -4,23 +4,30 @@ import { signMfaToken } from '../../../../lib/serverSession';
 import { checkRateLimit, getClientIp } from '../../../../lib/rateLimit';
 import {
   assessFaceQuality,
+  buildCollectionExternalId,
   compareFaceWithReference,
-  createFaceLivenessSession,
+  deleteFaceFromCollection,
   FACE_LIVENESS_PROMPTS,
   getRekognitionConfig,
+  indexFaceInCollection,
   isRekognitionAuthError,
   isRekognitionConfigured,
   isStandardBiometricFallbackAllowed,
   probeFaceFrame,
+  searchFaceInCollection,
   toSafeBiometricError,
   verifyActiveLiveness,
   type FaceLivenessPrompt,
 } from '../../../../lib/aws/rekognitionServer';
 import {
+  clearBiometricFailures,
+  consumeChallengeNonce,
   decodeBase64Image,
   deleteStoredBiometric,
+  getBiometricLockoutStatus,
   getStoredBiometric,
   loadFacePortraitBuffer,
+  recordBiometricFailure,
   saveStoredBiometric,
   storeFacePortrait,
 } from '../../../../lib/biometricVaultServer';
@@ -366,8 +373,16 @@ export async function POST(req: NextRequest) {
       const rl = checkRateLimit(`face-enroll:${ip}:${badgeId}`, 10, 10 * 60 * 1000);
       if (!rl.allowed) {
         return NextResponse.json(
-          { ok: false, error: `Too many facial enrollment attempts. Wait ${rl.retryAfterSeconds}s.` },
-          { status: 429 }
+          {
+            ok: false,
+            rateLimited: true,
+            retryAfterSeconds: rl.retryAfterSeconds,
+            error: `Too many facial enrollment attempts. Wait ${rl.retryAfterSeconds}s.`,
+          },
+          {
+            status: 429,
+            headers: { 'Retry-After': String(rl.retryAfterSeconds) },
+          }
         );
       }
 
@@ -427,6 +442,56 @@ export async function POST(req: NextRequest) {
       }
 
       const enrolledAt = new Date().toISOString();
+      const cfg = getRekognitionConfig();
+      const priorVault = await getStoredBiometric(facilityId, badgeId);
+
+      if (verificationEngine === 'cloud_vision' && cfg.collectionId) {
+        if (priorVault?.face?.rekognitionFaceId) {
+          await deleteFaceFromCollection(
+            priorVault.face.rekognitionFaceId,
+            priorVault.face.rekognitionCollectionId || cfg.collectionId
+          );
+        }
+        try {
+          const indexed = await indexFaceInCollection(imgBuf, {
+            facilityId,
+            badgeId,
+            collectionId: cfg.collectionId,
+          });
+          if (!indexed.ok || !indexed.faceId) {
+            return NextResponse.json(
+              { ok: false, error: indexed.reason || 'Could not enroll facial biometric template.' },
+              { status: 400 }
+            );
+          }
+
+          await saveStoredBiometric(facilityId, badgeId, staffName, {
+            version: 2,
+            face: {
+              storageMode: 'rekognition_collection',
+              rekognitionFaceId: indexed.faceId,
+              rekognitionCollectionId: indexed.collectionId || cfg.collectionId,
+              rekognitionExternalId: indexed.externalImageId,
+              enrolledAt,
+              qualityScore: indexed.qualityScore ?? qualityScore,
+              verificationEngine: 'cloud_vision',
+              ...(faceVector && isStandardBiometricFallbackAllowed() ? { faceVector } : {}),
+            },
+          });
+          clearBiometricFailures(facilityId, badgeId);
+
+          return NextResponse.json({
+            ok: true,
+            enrolled: true,
+            faceEnrolled: true,
+            enrolledAt,
+            qualityScore: indexed.qualityScore ?? qualityScore,
+          });
+        } catch (err) {
+          return NextResponse.json({ ok: false, error: toSafeBiometricError(err) }, { status: 502 });
+        }
+      }
+
       const faceDescriptor = await storeFacePortrait(facilityId, badgeId, imgBuf, {
         enrolledAt,
         qualityScore,
@@ -438,6 +503,7 @@ export async function POST(req: NextRequest) {
         version: 2,
         face: faceDescriptor,
       });
+      clearBiometricFailures(facilityId, badgeId);
 
       return NextResponse.json({
         ok: true,
@@ -449,6 +515,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'face_challenge') {
+      const lockout = getBiometricLockoutStatus(facilityId, badgeId);
+      if (lockout.locked) {
+        const mins = Math.max(1, Math.ceil(lockout.retryAfterSeconds / 60));
+        return NextResponse.json(
+          {
+            ok: false,
+            locked: true,
+            retryAfterSeconds: lockout.retryAfterSeconds,
+            lockedUntil: lockout.lockedUntil,
+            error: `Facial verification is temporarily locked after repeated failed attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'} or continue with Email OTP.`,
+          },
+          {
+            status: 423,
+            headers: { 'Retry-After': String(lockout.retryAfterSeconds) },
+          }
+        );
+      }
+
       const existing = await getStoredBiometric(facilityId, badgeId);
       if (!existing?.face) {
         return NextResponse.json(
@@ -471,31 +555,66 @@ export async function POST(req: NextRequest) {
       const prompt = LIVENESS_PROMPTS[crypto.randomInt(LIVENESS_PROMPTS.length)];
       const { challengeToken } = issueSignedChallenge(badgeId, facilityId, prompt);
 
-      let livenessSessionId: string | null = null;
-      if (isRekognitionConfigured() && getRekognitionConfig().livenessSessionEnabled) {
-        try {
-          const sess = await createFaceLivenessSession();
-          livenessSessionId = sess.sessionId;
-        } catch {
-          /* continue with active multi-frame liveness */
-        }
-      }
-
       return NextResponse.json({
         ok: true,
         challengeToken,
         prompt,
         promptLabel: FACE_LIVENESS_PROMPTS[prompt],
-        livenessSessionId,
+        livenessSessionId: null,
       });
     }
 
     if (action === 'face_verify') {
-      const rl = checkRateLimit(`face-verify:${ip}:${badgeId}`, 12, 10 * 60 * 1000);
-      if (!rl.allowed) {
+      const lockout = getBiometricLockoutStatus(facilityId, badgeId);
+      if (lockout.locked) {
+        const mins = Math.max(1, Math.ceil(lockout.retryAfterSeconds / 60));
         return NextResponse.json(
-          { ok: false, verified: false, error: `Too many facial verification attempts. Wait ${rl.retryAfterSeconds}s.` },
-          { status: 429 }
+          {
+            ok: false,
+            verified: false,
+            locked: true,
+            retryAfterSeconds: lockout.retryAfterSeconds,
+            lockedUntil: lockout.lockedUntil,
+            error: `Facial verification is temporarily locked after repeated failed attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'} or continue with Email OTP.`,
+          },
+          {
+            status: 423,
+            headers: { 'Retry-After': String(lockout.retryAfterSeconds) },
+          }
+        );
+      }
+
+      const userRl = checkRateLimit(`face-verify-user:${facilityId}:${badgeId}`, 10, 15 * 60 * 1000);
+      if (!userRl.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            verified: false,
+            rateLimited: true,
+            retryAfterSeconds: userRl.retryAfterSeconds,
+            error: `Too many facial verification attempts. Wait ${userRl.retryAfterSeconds}s or use Email OTP.`,
+          },
+          {
+            status: 429,
+            headers: { 'Retry-After': String(userRl.retryAfterSeconds) },
+          }
+        );
+      }
+
+      const ipRl = checkRateLimit(`face-verify-ip:${ip}`, 25, 15 * 60 * 1000);
+      if (!ipRl.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            verified: false,
+            rateLimited: true,
+            retryAfterSeconds: ipRl.retryAfterSeconds,
+            error: `Too many facial verification attempts from this network. Wait ${ipRl.retryAfterSeconds}s.`,
+          },
+          {
+            status: 429,
+            headers: { 'Retry-After': String(ipRl.retryAfterSeconds) },
+          }
         );
       }
 
@@ -509,9 +628,48 @@ export async function POST(req: NextRequest) {
 
       const challengeToken = String(body.challengeToken || '');
       const check = verifySignedChallenge(challengeToken, badgeId, facilityId);
-      if (!check.ok || !check.prompt) {
+      if (!check.ok || !check.prompt || !check.challenge) {
         return NextResponse.json({ ok: false, verified: false, error: check.error }, { status: 401 });
       }
+
+      // Single-use challenge nonce consumption — blocks replay within the 2-minute window
+      const consumedChallenge = consumeChallengeNonce(check.challenge);
+      if (!consumedChallenge.ok) {
+        return NextResponse.json(
+          { ok: false, verified: false, replayed: true, error: consumedChallenge.error },
+          { status: 409 }
+        );
+      }
+
+      const respondWithFailure = (message: string, status = 401) => {
+        const fail = recordBiometricFailure(facilityId, badgeId);
+        if (fail.locked) {
+          const mins = Math.max(1, Math.ceil(fail.retryAfterSeconds / 60));
+          return NextResponse.json(
+            {
+              ok: false,
+              verified: false,
+              locked: true,
+              retryAfterSeconds: fail.retryAfterSeconds,
+              lockedUntil: fail.lockedUntil,
+              error: `Facial verification locked for ${mins} minutes after repeated failed attempts. Please continue with Email OTP.`,
+            },
+            {
+              status: 423,
+              headers: { 'Retry-After': String(fail.retryAfterSeconds) },
+            }
+          );
+        }
+        return NextResponse.json(
+          {
+            ok: false,
+            verified: false,
+            remainingAttempts: fail.remainingAttempts,
+            error: message,
+          },
+          { status }
+        );
+      };
 
       const neutralBuf = decodeBase64Image(body.neutralImageBase64);
       const challengeBuf = decodeBase64Image(body.challengeImageBase64);
@@ -523,13 +681,9 @@ export async function POST(req: NextRequest) {
       }
 
       if (Buffer.compare(neutralBuf, challengeBuf) === 0) {
-        return NextResponse.json(
-          {
-            ok: false,
-            verified: false,
-            error: 'Liveness requires two distinct frames. Complete the requested camera movement and try again.',
-          },
-          { status: 401 }
+        return respondWithFailure(
+          'Liveness requires two distinct frames. Complete the requested camera movement and try again.',
+          401
         );
       }
 
@@ -547,16 +701,13 @@ export async function POST(req: NextRequest) {
         try {
           const liveness = await verifyActiveLiveness(neutralBuf, challengeBuf, check.prompt);
           if (!liveness.ok) {
-            return NextResponse.json({ ok: false, verified: false, error: liveness.reason }, { status: 401 });
+            return respondWithFailure(liveness.reason || 'Active liveness check did not pass.', 401);
           }
         } catch (err) {
           if (isRekognitionAuthError(err) && hasVectors && isStandardBiometricFallbackAllowed()) {
             const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
             if (!vecRes.ok) {
-              return NextResponse.json(
-                { ok: false, verified: false, error: vecRes.error },
-                { status: vecRes.status }
-              );
+              return respondWithFailure(vecRes.error, vecRes.status);
             }
             similarityPct = vecRes.similarityPct;
             fellBackToVector = true;
@@ -579,39 +730,23 @@ export async function POST(req: NextRequest) {
         }
 
         if (!fellBackToVector) {
-          const referenceBuf = await loadFacePortraitBuffer(existing.face);
-
-          if (!referenceBuf) {
-            if (hasVectors && isStandardBiometricFallbackAllowed()) {
-              const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
-              if (!vecRes.ok) {
-                return NextResponse.json(
-                  { ok: false, verified: false, error: vecRes.error },
-                  { status: vecRes.status }
-                );
-              }
-              similarityPct = vecRes.similarityPct;
-            } else {
-              return NextResponse.json(
-                {
-                  ok: false,
-                  verified: false,
-                  error: 'Enrolled reference portrait could not be retrieved. Please re-enroll facial biometric in your profile.',
-                },
-                { status: 409 }
-              );
-            }
-          } else {
+          if (
+            existing.face.storageMode === 'rekognition_collection' &&
+            existing.face.rekognitionFaceId
+          ) {
+            const expectedExternalId =
+              existing.face.rekognitionExternalId || buildCollectionExternalId(facilityId, badgeId);
             try {
-              const cmp = await compareFaceWithReference(neutralBuf, referenceBuf, 92);
+              const cmp = await searchFaceInCollection(neutralBuf, {
+                expectedFaceId: existing.face.rekognitionFaceId,
+                expectedExternalId,
+                collectionId: existing.face.rekognitionCollectionId,
+                threshold: 92,
+              });
               if (!cmp.matched) {
-                return NextResponse.json(
-                  {
-                    ok: false,
-                    verified: false,
-                    error: 'Facial identity did not match the enrolled staff profile. Please try again in clear lighting or use Email OTP.',
-                  },
-                  { status: 401 }
+                return respondWithFailure(
+                  'Facial identity did not match the enrolled staff profile. Please try again in clear lighting or use Email OTP.',
+                  401
                 );
               }
               similarityPct = Math.round(cmp.similarity * 10) / 10;
@@ -619,10 +754,7 @@ export async function POST(req: NextRequest) {
               if (isRekognitionAuthError(err) && hasVectors && isStandardBiometricFallbackAllowed()) {
                 const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
                 if (!vecRes.ok) {
-                  return NextResponse.json(
-                    { ok: false, verified: false, error: vecRes.error },
-                    { status: vecRes.status }
-                  );
+                  return respondWithFailure(vecRes.error, vecRes.status);
                 }
                 similarityPct = vecRes.similarityPct;
               } else if (isRekognitionAuthError(err) && !isStandardBiometricFallbackAllowed()) {
@@ -642,6 +774,61 @@ export async function POST(req: NextRequest) {
                 );
               }
             }
+          } else {
+            const referenceBuf = await loadFacePortraitBuffer(existing.face);
+
+            if (!referenceBuf) {
+              if (hasVectors && isStandardBiometricFallbackAllowed()) {
+                const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
+                if (!vecRes.ok) {
+                  return respondWithFailure(vecRes.error, vecRes.status);
+                }
+                similarityPct = vecRes.similarityPct;
+              } else {
+                return NextResponse.json(
+                  {
+                    ok: false,
+                    verified: false,
+                    error: 'Enrolled reference portrait could not be retrieved. Please re-enroll facial biometric in your profile.',
+                  },
+                  { status: 409 }
+                );
+              }
+            } else {
+              try {
+                const cmp = await compareFaceWithReference(neutralBuf, referenceBuf, 92);
+                if (!cmp.matched) {
+                  return respondWithFailure(
+                    'Facial identity did not match the enrolled staff profile. Please try again in clear lighting or use Email OTP.',
+                    401
+                  );
+                }
+                similarityPct = Math.round(cmp.similarity * 10) / 10;
+              } catch (err) {
+                if (isRekognitionAuthError(err) && hasVectors && isStandardBiometricFallbackAllowed()) {
+                  const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
+                  if (!vecRes.ok) {
+                    return respondWithFailure(vecRes.error, vecRes.status);
+                  }
+                  similarityPct = vecRes.similarityPct;
+                } else if (isRekognitionAuthError(err) && !isStandardBiometricFallbackAllowed()) {
+                  return NextResponse.json(
+                    {
+                      ok: false,
+                      verified: false,
+                      biometricUnavailable: true,
+                      error: 'Facial biometric verification service is unavailable. Please verify with Email OTP.',
+                    },
+                    { status: 503 }
+                  );
+                } else {
+                  return NextResponse.json(
+                    { ok: false, verified: false, error: toSafeBiometricError(err) },
+                    { status: 502 }
+                  );
+                }
+              }
+            }
           }
         }
       } else {
@@ -658,14 +845,12 @@ export async function POST(req: NextRequest) {
         }
         const vecRes = evaluateVectorVerification(refVec, neutralVec, challengeVec);
         if (!vecRes.ok) {
-          return NextResponse.json(
-            { ok: false, verified: false, error: vecRes.error },
-            { status: vecRes.status }
-          );
+          return respondWithFailure(vecRes.error, vecRes.status);
         }
         similarityPct = vecRes.similarityPct;
       }
 
+      clearBiometricFailures(facilityId, badgeId);
       await saveStoredBiometric(facilityId, badgeId, staffName, {
         version: 2,
         face: {
@@ -686,7 +871,15 @@ export async function POST(req: NextRequest) {
 
     if (action === 'revoke') {
       const target = String(body.target || 'all').trim();
+      const existing = await getStoredBiometric(facilityId, badgeId);
+      if (existing?.face?.rekognitionFaceId) {
+        await deleteFaceFromCollection(
+          existing.face.rekognitionFaceId,
+          existing.face.rekognitionCollectionId
+        );
+      }
       await deleteStoredBiometric(facilityId, badgeId);
+      clearBiometricFailures(facilityId, badgeId);
       return NextResponse.json({ ok: true, revoked: true, target });
     }
 

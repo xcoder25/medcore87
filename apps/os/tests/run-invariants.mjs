@@ -3325,6 +3325,464 @@ test('mobile-completeness-parity: Care OTP/triage/payment/records, native storag
   assert.equal(fs.existsSync(path.join(CLINIC_DIR, 'eas.json')), true);
 });
 
+test('nurse-triage: destination routing, queue patient selector, and single-vitals-per-visit edit guard', () => {
+  localStorage.clear();
+  const fid = 'IGH-EKT';
+  const rec = loadTsModule('src/lib/receptionOpsStore.ts');
+  const vit = loadTsModule('src/lib/nursingVitalsStore.ts');
+  const ux = loadTsModule('src/lib/clinicalUxStores.ts');
+
+  const patient = {
+    id: 'PT-TRG-100',
+    hospitalNumber: 'IGH-PT-0100',
+    firstName: 'Imaobong',
+    lastName: 'Edet',
+    sex: 'Female',
+    dob: '1991-04-12',
+    phone: '08030001111',
+    address: 'Eket',
+    lga: 'Eket',
+    facilityId: fid,
+    facilityName: 'Immanuel General Hospital, Eket',
+    status: 'active',
+    registeredAt: new Date().toISOString(),
+  };
+
+  // 1. First triage visit
+  const visit1 = rec.createPatientEncounter({
+    patient,
+    facilityId: fid,
+    department: 'Triage',
+    doctor: 'Triage Nurse',
+    visitType: 'walkin',
+    paymentStatus: 'paid',
+  });
+  assert.equal(vit.getVitalsForVisit(fid, visit1), undefined);
+
+  // 2. Log vitals & route to Pediatrics
+  const firstRecord = vit.saveVitals({
+    facilityId: fid,
+    patientId: patient.id,
+    visitId: visit1.id,
+    encounterId: visit1.encounterId,
+    hospitalNumber: patient.hospitalNumber,
+    patientName: 'Imaobong Edet',
+    bpSystolic: 120,
+    bpDiastolic: 80,
+    pulse: 78,
+    tempC: 37.2,
+    spo2: 98,
+    respRate: 16,
+    routedDepartment: 'Pediatrics',
+    routedDoctor: 'Dr. Bassey',
+    recordedBy: 'Nurse A',
+  });
+  rec.assignVisitTriageAndDepartment({
+    visitId: visit1.id,
+    facilityId: fid,
+    department: 'Pediatrics',
+    doctor: 'Dr. Bassey',
+    triageUrgency: firstRecord.urgency,
+    vitalsSummary: 'BP 120/80 · HR 78',
+    triagedBy: 'Nurse A',
+  });
+
+  assert.equal(vit.listVitals(fid, patient.id).length, 1);
+  assert.equal(ux.listVitals(fid, patient.id).length, 1);
+  assert.equal(vit.getVitalsForVisit(fid, visit1)?.id, firstRecord.id);
+
+  // 3. Re-saving on the SAME triage visit edits in-place — NEVER duplicates
+  const editedRecord = vit.saveVitals({
+    facilityId: fid,
+    patientId: patient.id,
+    visitId: visit1.id,
+    encounterId: visit1.encounterId,
+    hospitalNumber: patient.hospitalNumber,
+    patientName: 'Imaobong Edet',
+    bpSystolic: 132,
+    bpDiastolic: 84,
+    pulse: 82,
+    tempC: 38.6,
+    spo2: 97,
+    respRate: 18,
+    routedDepartment: 'Medical OPD',
+    routedDoctor: 'Dr. Udoh',
+    recordedBy: 'Nurse B',
+  });
+  rec.assignVisitTriageAndDepartment({
+    visitId: visit1.id,
+    facilityId: fid,
+    department: 'Medical OPD',
+    doctor: 'Dr. Udoh',
+    triageUrgency: editedRecord.urgency,
+    vitalsSummary: 'BP 132/84 · HR 82',
+    triagedBy: 'Nurse B',
+  });
+
+  assert.equal(editedRecord.id, firstRecord.id, 'must update existing record id instead of creating a duplicate');
+  assert.equal(editedRecord.editCount, 1);
+  assert.ok(editedRecord.updatedAt);
+  assert.equal(editedRecord.routedDepartment, 'Medical OPD');
+  assert.equal(vit.listVitals(fid, patient.id).length, 1, 'vitals count must remain 1 for the same triage visit');
+  assert.equal(ux.listVitals(fid, patient.id).length, 1, 'longitudinal chart vitals must upsert without duplicating');
+
+  const updatedVisit1 = rec.listVisits(fid).find((v) => v.id === visit1.id);
+  assert.equal(updatedVisit1?.department, 'Medical OPD');
+  assert.equal(updatedVisit1?.doctor, 'Dr. Udoh');
+  assert.equal(updatedVisit1?.encounterStatus, 'WAITING_FOR_DOCTOR');
+
+  // 4. Patient enters triage AGAIN (another time or day = new ReceptionVisit) -> fresh vitals allowed!
+  const visit2 = rec.createPatientEncounter({
+    patient,
+    facilityId: fid,
+    department: 'Triage',
+    doctor: 'Triage Nurse',
+    visitType: 'walkin',
+    paymentStatus: 'paid',
+  });
+  // Ensure distinct visit id even within same ms in test runner
+  assert.equal(vit.getVitalsForVisit(fid, { ...visit2, id: `${visit2.id}-NEXT` }), undefined);
+
+  const secondVisitId = `${visit2.id}-NEXT`;
+  const secondRecord = vit.saveVitals({
+    facilityId: fid,
+    patientId: patient.id,
+    visitId: secondVisitId,
+    hospitalNumber: patient.hospitalNumber,
+    patientName: 'Imaobong Edet',
+    bpSystolic: 118,
+    bpDiastolic: 76,
+    pulse: 72,
+    tempC: 36.7,
+    spo2: 99,
+    respRate: 15,
+    routedDepartment: 'General OPD',
+    routedDoctor: 'Any available',
+    recordedBy: 'Nurse A',
+  });
+  assert.notEqual(secondRecord.id, firstRecord.id);
+  assert.equal(vit.listVitals(fid, patient.id).length, 2, 'new triage visit on another time/day creates a 2nd record');
+
+  // 5. Static UI invariants for NurseDeskHome & NursingTriageStation
+  const nurseDeskSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/NurseDeskHome.tsx'), 'utf8');
+  assert.ok(nurseDeskSrc.includes('triage-queue-patient-select'), 'Quick action modal must include triage queue patient selector');
+  assert.ok(nurseDeskSrc.includes('triage-destination-select'), 'Triage vital form must include destination selector');
+  assert.ok(nurseDeskSrc.includes('getVitalsForVisit'), 'NurseDeskHome must scope logged vitals per triage visit');
+  assert.ok(nurseDeskSrc.includes('assignVisitTriageAndDepartment'), 'NurseDeskHome must route patient to selected destination');
+
+  const triageStationSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/clinical-core/NursingTriageStation.tsx'), 'utf8');
+  assert.ok(triageStationSrc.includes('getVitalsForVisit'), 'NursingTriageStation must scope logged vitals per triage visit');
+  assert.ok(triageStationSrc.includes('existingVisitVitals'), 'NursingTriageStation must edit existing vitals in-place');
+});
+
+test('ed-track-board: 5-stage EMR encounter state machine, trauma alias MRN merge, Super AI autopilot, BCMA & disposition gates', () => {
+  localStorage.clear();
+  const fid = 'IGH-EKT';
+  const ed = loadTsModule('src/lib/edTrackBoardStore.ts');
+  const reg = loadTsModule('src/lib/patientRegistryStore.ts');
+  const bus = loadTsModule('src/lib/clinicalEventBus.ts');
+  const vit = loadTsModule('src/lib/nursingVitalsStore.ts');
+  const beds = loadTsModule('src/lib/bedBoardStore.ts');
+  const kardex = loadTsModule('src/lib/nursingKardexStore.ts');
+
+  // Seed permanent patient for later Trauma Alias MRN merge
+  const verifiedPt = reg.upsertPatient({
+    id: 'PT-REAL-500',
+    hospitalNumber: 'IGH-PT-0500',
+    firstName: 'Emeka',
+    lastName: 'Okafor',
+    dob: '1986-07-14',
+    sex: 'Male',
+    phone: '08031112222',
+    facilityId: fid,
+    facilityName: 'Immanuel General Hospital, Eket',
+    status: 'active',
+    registeredAt: new Date().toISOString(),
+  });
+
+  // 1. Instant Trauma Alias + Super AI Autopilot (triage + rooming + load-balanced MD + order set)
+  const aliasEnc = ed.quickRegisterEdArrival({
+    facilityId: fid,
+    actor: 'Triage Nurse',
+    isTraumaAlias: true,
+    sex: 'Male',
+    age: 38,
+    snomedCode: '417746004',
+    chiefComplaint: 'Unconscious Polytrauma MVC',
+    arrivalMode: 'ambulance',
+    initialVitals: { bpSystolic: 84, bpDiastolic: 50, pulse: 134, spo2: 88, respRate: 28, tempC: 36.2, avpu: 'Pain' },
+  });
+  assert.equal(aliasEnc.isTraumaAlias, true);
+  assert.equal(aliasEnc.esiLevel, 1);
+  assert.ok(aliasEnc.barcodeWristbandId.startsWith('ED-WB-'));
+
+  const autoRes = ed.executeEdSuperAiAutopilot({ facilityId: fid, encounterId: aliasEnc.id, actor: 'Charge Nurse' });
+  assert.equal(autoRes.ok, true);
+  assert.ok(autoRes.actionsTaken.length >= 3);
+  assert.equal(autoRes.encounter.state, 'ROOMED');
+  assert.ok(autoRes.encounter.bayCode);
+  assert.ok(autoRes.encounter.assignedProviderName);
+  assert.ok(bus.listOrders(fid, { patientId: aliasEnc.patientId }).length >= 3);
+
+  // 2. Reconcile Trauma Alias MRN -> verified permanent patient without breaking active orders
+  const mergeRes = ed.mergeTraumaAliasEncounter({
+    facilityId: fid,
+    encounterId: aliasEnc.id,
+    targetPatientId: verifiedPt.id,
+    actor: 'HIM Officer',
+  });
+  assert.equal(mergeRes.ok, true);
+  assert.equal(mergeRes.encounter.isTraumaAlias, false);
+  assert.equal(mergeRes.encounter.hospitalNumber, 'IGH-PT-0500');
+  assert.ok(mergeRes.relinkedOrders >= 3);
+  assert.equal(bus.listOrders(fid, { patientId: verifiedPt.id }).length, mergeRes.relinkedOrders);
+
+  // 3. Barcode Verification (BCMA) enforces wristband match
+  const tasks = kardex.listNursingCareItems(fid).filter((t) => t.patientId === verifiedPt.id && t.status === 'pending');
+  assert.ok(tasks.length > 0);
+  const badScan = ed.scanBarcodeVerifyEdTask({
+    facilityId: fid,
+    encounterId: aliasEnc.id,
+    scannedBarcode: 'WRONG-CODE',
+    taskId: tasks[0].id,
+    actor: 'ED Nurse',
+  });
+  assert.equal(badScan.ok, false);
+  const goodScan = ed.scanBarcodeVerifyEdTask({
+    facilityId: fid,
+    encounterId: aliasEnc.id,
+    scannedBarcode: mergeRes.encounter.barcodeWristbandId,
+    taskId: tasks[0].id,
+    actor: 'ED Nurse',
+  });
+  assert.equal(goodScan.ok, true);
+
+  // 4. Critical Lab Result (Lactate 3.8) fires Sepsis BPA immediately
+  ed.postEdCriticalLabResult(fid, aliasEnc.id, 'Serum Lactate STAT', 'CRITICAL: Serum Lactate 3.8 mmol/L', 'Lab Tech');
+  const refreshedAlias = ed.listEdEncounters(fid).find((e) => e.id === aliasEnc.id);
+  const aiAfterLab = ed.runEdSuperAiEngine(fid, refreshedAlias);
+  assert.ok(aiAfterLab.activeBpas.some((b) => b.code === 'SEPSIS'), 'Lactate > 2.0 must trigger Sepsis BPA');
+
+  // 5. Admit Order -> HL7 ADT-A01 -> BOARDING -> Physical Ward Transfer -> ED Bay DIRTY
+  const admitRes = ed.placeEdAdmitOrder({
+    facilityId: fid,
+    encounterId: aliasEnc.id,
+    targetWard: 'ICU',
+    admittingDiagnosis: 'Polytrauma with Hemorrhagic Shock',
+    icd10Code: 'T07',
+    actor: 'Dr. Bassey',
+  });
+  assert.equal(admitRes.ok, true);
+  assert.equal(admitRes.encounter.state, 'BOARDING');
+  assert.ok(admitRes.bedRequest.hl7AdtMessageId.startsWith('ADT-A01-'));
+
+  const prevBayId = admitRes.encounter.bayId;
+  const xferRes = ed.completeInpatientBedTransfer({
+    facilityId: fid,
+    bedRequestId: admitRes.bedRequest.id,
+    actor: 'Bed Manager',
+  });
+  assert.equal(xferRes.ok, true);
+  assert.equal(xferRes.encounter.state, 'ADMITTED');
+  assert.equal(ed.listEdBays(fid).find((b) => b.id === prevBayId)?.status, 'DIRTY');
+  assert.ok(beds.occupiedBeds(fid).some((b) => b.patientId === verifiedPt.id));
+
+  // 6. Discharge Completion Gates + Bay Dirty Turnover
+  const walkin = ed.quickRegisterEdArrival({
+    facilityId: fid,
+    actor: 'Triage Nurse',
+    patientName: 'Grace Udo',
+    age: 26,
+    sex: 'Female',
+    snomedCode: '386661006',
+    chiefComplaint: 'Uncomplicated Fever',
+    initialVitals: { bpSystolic: 116, bpDiastolic: 74, pulse: 82, spo2: 99, respRate: 16, tempC: 37.8 },
+  });
+  const ftBay = ed.listEdBays(fid).find((b) => b.status === 'AVAILABLE');
+  ed.assignEdBed({ facilityId: fid, encounterId: walkin.id, bayId: ftBay.id, actor: 'Nurse' });
+
+  // Blocked without signed MedRec
+  const blocked = ed.dischargeEdEncounter({
+    facilityId: fid,
+    encounterId: walkin.id,
+    icd10Code: 'R50.9',
+    diagnosisText: 'Viral Fever',
+    medRecSigned: false,
+    instructions: 'Hydrate',
+    followUpClinic: 'General OPD',
+    followUpDays: 5,
+    actor: 'Dr. Okon',
+  });
+  assert.equal(blocked.ok, false);
+
+  const okDisch = ed.dischargeEdEncounter({
+    facilityId: fid,
+    encounterId: walkin.id,
+    icd10Code: 'R50.9',
+    diagnosisText: 'Viral Fever',
+    medRecSigned: true,
+    instructions: 'Hydrate and rest',
+    followUpClinic: 'General OPD',
+    followUpDays: 5,
+    actor: 'Dr. Okon',
+  });
+  assert.equal(okDisch.ok, true);
+  assert.equal(okDisch.encounter.state, 'DISCHARGED');
+  assert.equal(ed.listEdBays(fid).find((b) => b.id === ftBay.id)?.status, 'DIRTY');
+
+  // Re-triaging never duplicates vitals for same visit
+  assert.equal(vit.listVitals(fid, verifiedPt.id).length, 1);
+});
+
+test('theme-switcher-and-modern-charts: light/dark theme persistence, shell mounts, and upgraded Command Centre charts', () => {
+  localStorage.clear();
+  const themeSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/themeStore.ts'), 'utf8');
+  assert.ok(themeSrc.includes('medcore_os_theme_v1'));
+  assert.ok(themeSrc.includes('os-theme-dark'));
+
+  const cssSrc = fs.readFileSync(path.join(OS_ROOT, 'src/styles/os.css'), 'utf8');
+  assert.ok(cssSrc.includes('html[data-theme="dark"]'));
+  assert.ok(cssSrc.includes('.mc-glass-panel'));
+
+  for (const rel of [
+    'src/app/page.tsx',
+    'src/components/layout/OsAppShell.tsx',
+    'src/components/dashboards/AdminShell.tsx',
+    'src/components/command-centre/CommandCentreDashboard.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(OS_ROOT, rel), 'utf8');
+    assert.ok(src.includes('ThemeSwitcher'), `${rel} must mount ThemeSwitcher`);
+  }
+
+  const cmdSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/command-centre/CommandCentreDashboard.tsx'), 'utf8');
+  assert.ok(cmdSrc.includes('NeonKpiCard'));
+  assert.ok(cmdSrc.includes('PatientTrendsDualChart'));
+  assert.ok(cmdSrc.includes('DepartmentPerformanceBars'));
+  assert.ok(cmdSrc.includes('ComplianceRingGauge'));
+});
+
+test('finance-collection-desk: blocks phantom/duplicate charges for paid or zero-balance patients', () => {
+  localStorage.clear();
+  const fid = 'IGH-EKT';
+  const fd = loadTsModule('src/lib/frontDeskAccountsBridge.ts');
+
+  // 1. Registered patient with NO pending payment -> no_pending (₦0)
+  const none = fd.getPatientCollectionStatus(fid, { patientId: 'PT-ZERO-1', hospitalNumber: 'IGH-PT-9001' });
+  assert.equal(none.status, 'no_pending');
+  assert.equal(none.hasPendingPayment, false);
+  assert.equal(none.pendingAmountNgn, 0);
+
+  // 2. Patient receives a pending payment request -> has_pending with exact amount
+  const req = fd.sendPaymentRequestToAccounts({
+    facilityId: fid,
+    facilityName: 'Immanuel General Hospital, Eket',
+    patientId: 'PT-ZERO-1',
+    hospitalNumber: 'IGH-PT-9001',
+    patientName: 'Iniobong Akpan',
+    amountNgn: 5000,
+    purpose: 'Consultation & Folder Fee',
+    source: 'reception',
+    sentBy: 'Front Desk',
+  });
+  const pending = fd.getPatientCollectionStatus(fid, { patientId: 'PT-ZERO-1', hospitalNumber: 'IGH-PT-9001' });
+  assert.equal(pending.status, 'has_pending');
+  assert.equal(pending.hasPendingPayment, true);
+  assert.equal(pending.pendingAmountNgn, 5000);
+
+  // 3. Once paid -> already_paid, pendingAmountNgn === 0, latestPayment populated
+  fd.markAccountsRequestPaid(req.id, {
+    reference: 'ARN-TEST-1001',
+    via: 'akwaremit',
+    paidBy: 'Cashier 1',
+  });
+  const cleared = fd.getPatientCollectionStatus(fid, { patientId: 'PT-ZERO-1', hospitalNumber: 'IGH-PT-9001' });
+  assert.equal(cleared.status, 'already_paid');
+  assert.equal(cleared.hasPendingPayment, false);
+  assert.equal(cleared.alreadyPaidToday, true);
+  assert.equal(cleared.pendingAmountNgn, 0);
+  assert.equal(cleared.latestPayment?.reference, 'ARN-TEST-1001');
+
+  // 4. Static UI verification for PosPaymentDesk & CashierRevenue
+  const posSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/cashier/PosPaymentDesk.tsx'), 'utf8');
+  assert.ok(posSrc.includes('pos-no-pending-payment-card'));
+  assert.ok(posSrc.includes('getPatientCollectionStatus'));
+  assert.ok(posSrc.includes('canCollectCurrentPatient'));
+  assert.ok(posSrc.includes('Reprint Receipt'));
+});
+
+test('biometric-2fa-hardening: single-use replay protection, lockout, AuditImagesLimit:0, collections 1:1 ownership, and vendor neutrality', () => {
+  const vaultSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/biometricVaultServer.ts'), 'utf8');
+  const rekSrc = fs.readFileSync(path.join(OS_ROOT, 'src/lib/aws/rekognitionServer.ts'), 'utf8');
+  const sessRouteSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/app/api/auth/biometric/liveness/session/route.ts'),
+    'utf8'
+  );
+  const resRouteSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/app/api/auth/biometric/liveness/results/route.ts'),
+    'utf8'
+  );
+  const bioRouteSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/app/api/auth/biometric/route.ts'),
+    'utf8'
+  );
+  const modalSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/components/auth/FaceBiometricCaptureModal.tsx'),
+    'utf8'
+  );
+  const clientSrc = fs.readFileSync(
+    path.join(OS_ROOT, 'src/lib/biometricAuth.ts'),
+    'utf8'
+  );
+
+  // 1. Single-use sessionId & challenge nonce consumption + consecutive lockout helpers
+  assert.ok(vaultSrc.includes('export function registerLivenessSession('));
+  assert.ok(vaultSrc.includes('export function consumeLivenessSession('));
+  assert.ok(vaultSrc.includes('export function consumeChallengeNonce('));
+  assert.ok(vaultSrc.includes('export const MAX_CONSECUTIVE_BIOMETRIC_FAILURES = 5'));
+  assert.ok(vaultSrc.includes('export function getBiometricLockoutStatus('));
+  assert.ok(vaultSrc.includes('export function recordBiometricFailure('));
+  assert.ok(vaultSrc.includes('export function clearBiometricFailures('));
+
+  // 2. AuditImagesLimit: 0 default + feedback hint mapping + Rekognition Collections 1:1 ownership
+  assert.ok(rekSrc.includes('AuditImagesLimit: cfg.auditImagesLimit'));
+  assert.ok(rekSrc.includes('export function mapLivenessFeedbackToHint('));
+  assert.ok(rekSrc.includes('export async function indexFaceInCollection('));
+  assert.ok(rekSrc.includes('export async function searchFaceInCollection('));
+  assert.ok(rekSrc.includes('export async function deleteFaceFromCollection('));
+  assert.ok(rekSrc.includes('matchedFaceId === params.expectedFaceId'));
+  assert.ok(rekSrc.includes('matchedExternalId === params.expectedExternalId'));
+
+  // 3. Session creation rate-limit (5 / 15 min per user + 20 / 15 min per IP + Retry-After + lockout guard)
+  assert.ok(sessRouteSrc.includes('liveness-sess-user:'));
+  assert.ok(sessRouteSrc.includes('liveness-sess-ip:'));
+  assert.ok(sessRouteSrc.includes("'Retry-After'"));
+  assert.ok(sessRouteSrc.includes('getBiometricLockoutStatus('));
+  assert.ok(sessRouteSrc.includes('registerLivenessSession('));
+
+  // 4. Liveness results single-use consumption, lockout, feedbackHint, and collection support
+  assert.ok(resRouteSrc.includes('consumeLivenessSession('));
+  assert.ok(resRouteSrc.includes('recordBiometricFailure('));
+  assert.ok(resRouteSrc.includes('clearBiometricFailures('));
+  assert.ok(resRouteSrc.includes('searchFaceInCollection('));
+  assert.ok(resRouteSrc.includes('indexFaceInCollection('));
+  assert.ok(resRouteSrc.includes('deleteFaceFromCollection('));
+  assert.ok(resRouteSrc.includes('feedbackHint'));
+
+  // 5. Biometric route single-use challenge consumption, lockout, no wasted liveness call in face_challenge, revoke cleanup
+  assert.ok(bioRouteSrc.includes('consumeChallengeNonce('));
+  assert.ok(bioRouteSrc.includes('deleteFaceFromCollection('));
+  assert.ok(!bioRouteSrc.includes('createFaceLivenessSession('));
+
+  // 6. Strict vendor neutrality in client UI & helper
+  const forbiddenVendorPattern = /\b(amazon|rekognition|aws\s*s3|vercel|firebase)\b/i;
+  assert.ok(!forbiddenVendorPattern.test(modalSrc), 'FaceBiometricCaptureModal must remain vendor-neutral');
+  assert.ok(!forbiddenVendorPattern.test(clientSrc), 'biometricAuth client helper must remain vendor-neutral');
+});
+
+
+
+
+
 
 
 

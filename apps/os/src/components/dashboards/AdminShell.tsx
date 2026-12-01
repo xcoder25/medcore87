@@ -33,6 +33,7 @@ import { getAdminSettings, subscribeAdminSettings } from '../../lib/adminSetting
 import { NotificationCentre } from '../notifications/NotificationCentre';
 import { AkwaRemitRevenueSuite } from '../finance/AkwaRemitRevenueSuite';
 import NotificationBell from '../realtime/NotificationBell';
+import { ThemeSwitcher } from '../common/ThemeSwitcher';
 import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { ensureCleanPilot, setActiveFacilityId } from '../../lib/adminRealtimeStore';
 import { startFacilitySyncLoop, probeHospitalApi } from '../../lib/hospitalSync';
@@ -509,6 +510,7 @@ export const AdminShell: React.FC<Props> = ({ session, onLogout, onLock }) => {
                 aria-label="Search modules and settings"
               />
             </div>
+            <ThemeSwitcher />
             <NotificationBell
               app="MEDCORE_OS_ADMIN"
               facilityId={session.facility}

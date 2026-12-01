@@ -6,12 +6,14 @@
  * for the next clinical step (queue / consult / lab).
  */
 import { publishFacilityData } from './roleSyncBus';
-import { postInvoiceForPayment, markPatientOutstandingPaid } from './patientBillingStore';
+import { postInvoiceForPayment, markPatientOutstandingPaid, listBillLines, type PatientBillLine } from './patientBillingStore';
 import {
   markVisitsPaidForPatient,
   syncVisitPaymentFromAccounts,
   reconcileVisitPaymentsFromAccounts,
   ensureTriageVisitOnPaymentPaid,
+  todayPayments,
+  type ReceptionPayment,
 } from './receptionOpsStore';
 import { pushNotification } from './notificationEngine';
 
@@ -476,4 +478,164 @@ export function reconcileAllVisitPayments(facilityId: string): number {
   );
   const refs = paid.flatMap((r) => [r.patientId, r.hospitalNumber]);
   return reconcileVisitPaymentsFromAccounts(facilityId, refs);
+}
+
+export interface PatientCollectionStatus {
+  status: 'has_pending' | 'already_paid' | 'no_pending';
+  hasPendingPayment: boolean;
+  alreadyPaidToday: boolean;
+  pendingAmountNgn: number;
+  paidTodayAmountNgn: number;
+  pendingItems: Array<{ id: string; label: string; amount: number; source: string }>;
+  unpaidBillLines: PatientBillLine[];
+  pendingRequests: FrontDeskAccountsRequest[];
+  paidTodayRequests: FrontDeskAccountsRequest[];
+  todayPaymentRecords: ReceptionPayment[];
+  latestPayment?: {
+    reference: string;
+    amountNgn: number;
+    purpose: string;
+    method: string;
+    paidAt: string;
+    cashier?: string;
+  };
+}
+
+/**
+ * Resolve exact real-time collection status for a patient at the Finance / POS Collection Desk.
+ * Combines patientBillingStore unpaid bill lines + Front Desk / Clinical pending payment requests
+ * (deduplicated) AND today's cleared receipts so cashiers can NEVER accidentally double-charge
+ * a patient who has already paid or owes ₦0.
+ */
+export function getPatientCollectionStatus(
+  facilityId: string,
+  ref: { patientId?: string; hospitalNumber?: string }
+): PatientCollectionStatus {
+  const pid = (ref.patientId || '').trim().toUpperCase();
+  const mrn = (ref.hospitalNumber || '').trim().toUpperCase();
+  const matches = (pId?: string, hospNo?: string) => {
+    const a = (pId || '').trim().toUpperCase();
+    const b = (hospNo || '').trim().toUpperCase();
+    return Boolean(
+      (pid && (a === pid || b === pid)) ||
+        (mrn && (a === mrn || b === mrn))
+    );
+  };
+
+  // 1. Unpaid bill lines from patientBillingStore
+  const allFacilityLines = listBillLines(facilityId).filter((l) => matches(l.patientId, l.hospitalNumber));
+  const unpaidBillLines = allFacilityLines.filter((l) => l.status === 'unpaid' || l.status === 'partial');
+
+  // 2. Pending Front Desk / Clinical accounts requests
+  const allPatientReqs = read().filter((r) => r.facilityId === facilityId && matches(r.patientId, r.hospitalNumber));
+  const pendingRequests = allPatientReqs.filter(
+    (r) => r.status === 'awaiting_payment' || r.status === 'partial'
+  );
+
+  // Deduplicate requests that are already mirrored as an unpaid bill line
+  const billOrderIds = new Set(unpaidBillLines.map((l) => l.orderId).filter(Boolean));
+  const pendingItems: Array<{ id: string; label: string; amount: number; source: string }> = [];
+
+  for (const line of unpaidBillLines) {
+    pendingItems.push({
+      id: line.id,
+      label: line.description || 'Hospital Charge',
+      amount: Math.max(0, Number(line.amountNgn) || 0),
+      source: line.source || 'billing',
+    });
+  }
+
+  for (const req of pendingRequests) {
+    const mirroredByOrder = req.billOrderId && billOrderIds.has(req.billOrderId);
+    const mirroredByInvoice = req.invoiceNumber && billOrderIds.has(req.invoiceNumber);
+    const mirroredByMatch = unpaidBillLines.some(
+      (l) =>
+        Math.abs((Number(l.amountNgn) || 0) - (Number(req.amountNgn) || 0)) < 1 &&
+        (l.description || '').toLowerCase().includes((req.purpose || '').toLowerCase().slice(0, 12))
+    );
+    if (!mirroredByOrder && !mirroredByInvoice && !mirroredByMatch) {
+      pendingItems.push({
+        id: req.id,
+        label: req.purpose || 'Accounts Payment Request',
+        amount: Math.max(0, Number(req.amountNgn) || 0),
+        source: req.source || 'reception',
+      });
+    }
+  }
+
+  const pendingAmountNgn = pendingItems.reduce((sum, item) => sum + item.amount, 0);
+  const hasPendingPayment = pendingAmountNgn > 0;
+
+  // 3. Cleared / Paid today checks
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const paidTodayRequests = allPatientReqs.filter(
+    (r) => (r.status === 'paid' || r.status === 'waived') && (r.paidAt || r.sentAt || '').startsWith(todayIso)
+  );
+  const todayPaymentRecords = todayPayments(facilityId).filter(
+    (p) => p.status === 'success' && matches(p.patientId, p.hospitalNumber)
+  );
+  const paidTodayBillLines = allFacilityLines.filter(
+    (l) => (l.status === 'paid' || l.status === 'hmo' || l.status === 'waived') && (l.updatedAt || l.createdAt || '').startsWith(todayIso)
+  );
+
+  const paidTodayAmountNgn =
+    todayPaymentRecords.length > 0
+      ? todayPaymentRecords.reduce((s, p) => s + (Number(p.amount) || 0), 0)
+      : paidTodayRequests.length > 0
+        ? paidTodayRequests.reduce((s, r) => s + (Number(r.amountNgn) || 0), 0)
+        : paidTodayBillLines.reduce((s, l) => s + (Number(l.amountNgn) || 0), 0);
+
+  let latestPayment: PatientCollectionStatus['latestPayment'];
+  if (todayPaymentRecords.length > 0) {
+    const p = todayPaymentRecords[0];
+    latestPayment = {
+      reference: p.reference || p.id,
+      amountNgn: p.amount,
+      purpose: p.purpose || 'Hospital Payment',
+      method: (p.method || 'cash').toUpperCase(),
+      paidAt: p.createdAt,
+      cashier: p.cashier,
+    };
+  } else if (paidTodayRequests.length > 0) {
+    const r = paidTodayRequests[0];
+    latestPayment = {
+      reference: r.paidReference || r.invoiceNumber || r.id,
+      amountNgn: r.amountNgn,
+      purpose: r.purpose || 'Hospital Payment',
+      method: (r.paidVia || 'accounts').toUpperCase(),
+      paidAt: r.paidAt || r.sentAt,
+      cashier: r.paidBy,
+    };
+  } else if (paidTodayBillLines.length > 0) {
+    const l = paidTodayBillLines[0];
+    latestPayment = {
+      reference: l.paymentRef || l.id,
+      amountNgn: l.amountNgn,
+      purpose: l.description || 'Hospital Bill',
+      method: (l.paidVia || l.status).toUpperCase(),
+      paidAt: l.updatedAt || l.createdAt,
+      cashier: l.paidBy,
+    };
+  }
+
+  const alreadyPaidToday = !hasPendingPayment && Boolean(latestPayment || paidTodayAmountNgn > 0);
+  const status: PatientCollectionStatus['status'] = hasPendingPayment
+    ? 'has_pending'
+    : alreadyPaidToday
+      ? 'already_paid'
+      : 'no_pending';
+
+  return {
+    status,
+    hasPendingPayment,
+    alreadyPaidToday,
+    pendingAmountNgn,
+    paidTodayAmountNgn,
+    pendingItems,
+    unpaidBillLines,
+    pendingRequests,
+    paidTodayRequests,
+    todayPaymentRecords,
+    latestPayment,
+  };
 }

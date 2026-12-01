@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { autonomousTriageScore } from '../../lib/clinicalAiAutomations';
 import { assignVisitTriageAndDepartment, listVisits, type ReceptionVisit } from '../../lib/receptionOpsStore';
-import { saveVitals, type VitalsRecord } from '../../lib/nursingVitalsStore';
+import { saveVitals, getVitalsForVisit, type VitalsRecord } from '../../lib/nursingVitalsStore';
 import { broadcastOpdStage } from '../../hooks/useOpdSync';
 import { pushNotification } from '../../lib/notificationEngine';
 import { listStaffCards } from '../../lib/staffCardStore';
@@ -411,37 +411,58 @@ export const RapidNurseTriageIntake: React.FC<RapidTriageProps> = ({
     }
   }, [effectiveEsi, patient, selectedSymptoms]);
 
+  // Match patient's active visit in the triage queue (if checked in today)
+  const activePatientVisit = useMemo(() => {
+    if (!patient.patientId) return undefined;
+    return listVisits(fid).find(
+      (v) =>
+        (v.patientId === patient.patientId || v.hospitalNumber === patient.hospitalNumber) &&
+        v.status !== 'completed' &&
+        v.status !== 'cancelled' &&
+        v.status !== 'no_show'
+    );
+  }, [fid, patient.patientId, patient.hospitalNumber, isSubmitted]);
+
+  const existingRapidVitals = useMemo(
+    () => (activePatientVisit ? getVitalsForVisit(fid, activePatientVisit) : undefined),
+    [fid, activePatientVisit, isSubmitted]
+  );
+
   // ── 5. SUBMIT TO QUEUE & PRINT WRISTBAND ACTION ──────────────────────────
   const handleSendToQueue = () => {
     const summaryStr = `BP ${sysNum}/${diaNum} · HR ${hrNum} · SpO2 ${spo2Num}% · T ${tempNum}°C · RR ${rrNum} · ESI ${effectiveEsi}`;
+    const routedDoc = assignedRoom.split('·')[1]?.trim() || assignedRoom;
 
-    // 1. Save Vitals to nursing store
-    const vitalsRecord: VitalsRecord = {
-      id: `vit-${Date.now()}`,
+    // 1. Save (or edit in-place if already logged for this triage visit) to nursing store
+    const vitalsRecord = saveVitals({
+      facilityId: fid,
       patientId: patient.patientId,
+      visitId: activePatientVisit?.id,
+      encounterId: activePatientVisit?.encounterId,
+      existingVitalsId: existingRapidVitals?.id,
       hospitalNumber: patient.hospitalNumber,
       patientName: patient.fullName,
-      facilityId,
       recordedBy: activeNurseName,
-      recordedAt: new Date().toISOString(),
       bpSystolic: sysNum || undefined,
       bpDiastolic: diaNum || undefined,
       pulse: hrNum || undefined,
       tempC: tempNum || undefined,
       spo2: spo2Num || undefined,
+      respRate: rrNum || undefined,
       weightKg: wtNum || undefined,
+      heightCm: htNum || undefined,
+      painScore,
+      routedDepartment: targetDestination,
+      routedDoctor: routedDoc,
       notes: `${chiefComplaint} [Symptoms: ${selectedSymptoms.join(', ')}]`,
-      urgency: effectiveEsi === 1 ? 'critical' : effectiveEsi <= 3 ? 'urgent' : 'routine',
-    };
-
-    saveVitals(vitalsRecord);
+    });
 
     // 2. Assign visit and push to doctor queue
     assignVisitTriageAndDepartment({
-      visitId: `vis-${Date.now()}`,
-      facilityId,
+      visitId: activePatientVisit?.id || patient.patientId,
+      facilityId: fid,
       department: targetDestination,
-      doctor: assignedRoom.split('·')[1]?.trim() || assignedRoom,
+      doctor: routedDoc,
       triageUrgency: vitalsRecord.urgency,
       vitalsSummary: summaryStr,
       vitalsBp: `${sysNum}/${diaNum}`,
@@ -449,7 +470,7 @@ export const RapidNurseTriageIntake: React.FC<RapidTriageProps> = ({
       vitalsTemp: tempNum,
       vitalsSpo2: spo2Num,
       vitalsWeight: wtNum,
-      triagedBy: nurseName,
+      triagedBy: activeNurseName,
     });
 
     // 3. Broadcast real-time OPD bus sync

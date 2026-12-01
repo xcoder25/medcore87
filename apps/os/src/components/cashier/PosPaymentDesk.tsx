@@ -64,7 +64,11 @@ import {
 } from '../../lib/akwaRemitStore';
 import { getWallet } from '../../lib/patientWalletStore';
 import { printPaymentReceipt } from '../../lib/printService';
-import { syncAccountsRequestsForPatientPayment } from '../../lib/frontDeskAccountsBridge';
+import {
+  syncAccountsRequestsForPatientPayment,
+  getPatientCollectionStatus,
+  subscribeAccountsRequests,
+} from '../../lib/frontDeskAccountsBridge';
 import { releaseOrdersForPatient } from '../../lib/clinicalEventBus';
 import { useFormDraft } from '../../lib/formDraftStore';
 import { FormDraftBanner } from '../common/FormDraftBanner';
@@ -141,12 +145,11 @@ export const PosPaymentDesk: React.FC<Props> = ({
   const [stats, setStats] = useState(dayStats(facilityId));
   const [query, setQuery] = useState('');
   const [patient, setPatient] = useState<FacilityPatient | null>(null);
-  const [amount, setAmount] = useState(() => String(getAdminSettings(facilityId).defaultOpdFeeNgn || 5000));
+  const [amount, setAmount] = useState('0');
   const [gatewayMethod, setGatewayMethod] = useState<PosGatewayMethod>('cash');
-  const [purpose, setPurpose] = useState('Consultation');
-  const [lines, setLines] = useState<{ label: string; amount: number }[]>(() => [
-    { label: 'Consultation', amount: getAdminSettings(facilityId).defaultOpdFeeNgn || 5000 },
-  ]);
+  const [purpose, setPurpose] = useState('');
+  const [lines, setLines] = useState<{ label: string; amount: number }[]>([]);
+  const [allowAdhocCharge, setAllowAdhocCharge] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<ReceptionPayment | null>(null);
 
@@ -242,11 +245,13 @@ export const PosPaymentDesk: React.FC<Props> = ({
     const u2 = subscribeReceptionOps(reload);
     const u3 = subscribeBills(() => setBillTick((n) => n + 1));
     const u4 = subscribeAdminSettings((next) => setAdminSettings(next));
+    const u5 = subscribeAccountsRequests(() => setBillTick((n) => n + 1));
     return () => {
       u1();
       u2();
       u3();
       u4();
+      u5();
     };
   }, [reload]);
 
@@ -281,21 +286,39 @@ export const PosPaymentDesk: React.FC<Props> = ({
     }
   }, [initialPatientId, initialPatient, initialAmount, initialPurpose, patients]);
 
-  // Default charge to open hospital bill when patient selected
+  // Live real-time collection status for the selected patient (billing lines + Front Desk requests + today's receipts)
+  const selectedCollectionStatus = useMemo(() => {
+    if (!patient) return null;
+    return getPatientCollectionStatus(facilityId, {
+      patientId: patient.id,
+      hospitalNumber: patient.hospitalNumber,
+    });
+  }, [patient?.id, patient?.hospitalNumber, facilityId, billTick, payments, visits]);
+
+  // Sync charge strictly to patient's real pending balance (NEVER leave a stale ₦5,000 or previous patient's charge)
   useEffect(() => {
-    if (!patient) return;
-    if (initialAmount && initialAmount > 0) return;
-    const bal = patientBalance(facilityId, patient.id);
-    const bal2 = patient.hospitalNumber
-      ? patientBalance(facilityId, patient.hospitalNumber)
-      : 0;
-    const due = Math.max(bal, bal2);
-    if (due > 0) {
-      setAmount(String(due));
-      setPurpose('Hospital bill');
-      setLines([{ label: 'Hospital bill (open charges)', amount: due }]);
+    setAllowAdhocCharge(false);
+    if (!patient) {
+      setAmount('0');
+      setPurpose('');
+      setLines([]);
+      return;
     }
-  }, [patient?.id, facilityId, initialAmount]);
+    if (initialAmount && initialAmount > 0) return;
+    const st = getPatientCollectionStatus(facilityId, {
+      patientId: patient.id,
+      hospitalNumber: patient.hospitalNumber,
+    });
+    if (st.hasPendingPayment) {
+      setAmount(String(st.pendingAmountNgn));
+      setPurpose(st.pendingItems.map((i) => i.label).join(', ') || 'Hospital bill');
+      setLines(st.pendingItems.map((i) => ({ label: i.label, amount: i.amount })));
+    } else {
+      setAmount('0');
+      setPurpose('');
+      setLines([]);
+    }
+  }, [patient?.id, facilityId, initialAmount, billTick]);
 
   const deskAi = useMemo(() => orchestratePosDesk(payments, visits), [payments, visits]);
   const patientAi = useMemo(
@@ -518,18 +541,31 @@ export const PosPaymentDesk: React.FC<Props> = ({
       setPayCeremony((prev) => (prev ? { ...prev, phase: 'receipt' } : prev));
       setPatient(null);
       setQuery('');
-      setAmount('5000');
+      setAmount('0');
+      setPurpose('');
+      setLines([]);
+      setAllowAdhocCharge(false);
       setArn(generateArn());
       setAwaitingWebhook(false);
       reload();
     }, 2400);
   };
 
+  const hasExplicitInitialCharge = Boolean(initialAmount && initialAmount > 0);
+  const canCollectCurrentPatient = Boolean(
+    patient &&
+      (selectedCollectionStatus?.hasPendingPayment || hasExplicitInitialCharge || allowAdhocCharge) &&
+      (displayAmount > 0 || gatewayMethod === 'waiver')
+  );
+
   /**
    * Cashier confirms physical cash logged on AkwaRemit Admin Portal
    */
   const handleConfirmCashPayment = () => {
     if (!patient) return flash('Select a patient first');
+    if (!canCollectCurrentPatient) {
+      return flash('No pending payment due for this patient (₦0.00). Duplicate collection blocked.');
+    }
     if (!activeShift) {
       setShowOpenShiftModal(true);
       return flash('Please open a cashier shift first');
@@ -543,6 +579,9 @@ export const PosPaymentDesk: React.FC<Props> = ({
    */
   const handleVerifyAkwaRemitWebhook = async (methodType: 'bank_transfer' | 'akwaremit_pos') => {
     if (!patient) return flash('Select a patient first');
+    if (!canCollectCurrentPatient) {
+      return flash('No pending payment due for this patient (₦0.00). Duplicate collection blocked.');
+    }
     if (!activeShift) {
       setShowOpenShiftModal(true);
       return flash('Please open a cashier shift first');
@@ -572,6 +611,9 @@ export const PosPaymentDesk: React.FC<Props> = ({
    */
   const handlePayWithCredit = () => {
     if (!patient) return flash('Select a patient first');
+    if (!canCollectCurrentPatient) {
+      return flash('No pending payment due for this patient (₦0.00). Duplicate collection blocked.');
+    }
     if (patientCredit < displayAmount) {
       return flash(`Insufficient credit balance (₦${patientCredit.toLocaleString()} available, ₦${displayAmount.toLocaleString()} required)`);
     }
@@ -1070,28 +1112,61 @@ export const PosPaymentDesk: React.FC<Props> = ({
                             : `No registered patient found matching "${query.trim()}". Check the Hospital Number or register at Reception first.`}
                         </div>
                       ) : (
-                        searchHits.map((p) => (
-                          <div
-                            key={p.id}
-                            onClick={() => {
-                              setPatient(p);
-                              setQuery(fullName(p));
-                              setArn(generateArn());
-                            }}
-                            style={{
-                              padding: '10px 14px',
-                              borderBottom: '1px solid #F1F5F9',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                            }}
-                          >
-                            <div>
-                              <div style={{ fontWeight: 700, fontSize: 13, color: C.navy }}>{fullName(p)}</div>
-                              <div style={{ fontSize: 11, color: C.muted }}>{p.hospitalNumber} · {p.phone}</div>
+                        searchHits.map((p) => {
+                          const hitStatus = getPatientCollectionStatus(facilityId, {
+                            patientId: p.id,
+                            hospitalNumber: p.hospitalNumber,
+                          });
+                          return (
+                            <div
+                              key={p.id}
+                              onClick={() => {
+                                setPatient(p);
+                                setQuery(fullName(p));
+                                setArn(generateArn());
+                              }}
+                              style={{
+                                padding: '10px 14px',
+                                borderBottom: '1px solid #F1F5F9',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontWeight: 700, fontSize: 13, color: C.navy }}>{fullName(p)}</div>
+                                <div style={{ fontSize: 11, color: C.muted }}>{p.hospitalNumber} · {p.phone}</div>
+                              </div>
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 800,
+                                  padding: '3px 9px',
+                                  borderRadius: 999,
+                                  whiteSpace: 'nowrap',
+                                  background: hitStatus.hasPendingPayment
+                                    ? '#FEF3C7'
+                                    : hitStatus.alreadyPaidToday
+                                      ? '#DCFCE7'
+                                      : '#F1F5F9',
+                                  color: hitStatus.hasPendingPayment
+                                    ? '#B45309'
+                                    : hitStatus.alreadyPaidToday
+                                      ? '#047857'
+                                      : '#475569',
+                                }}
+                              >
+                                {hitStatus.hasPendingPayment
+                                  ? `₦${hitStatus.pendingAmountNgn.toLocaleString()} Due`
+                                  : hitStatus.alreadyPaidToday
+                                    ? '✓ Paid Today'
+                                    : 'No Pending Bill'}
+                              </span>
                             </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   )}
@@ -1177,8 +1252,209 @@ export const PosPaymentDesk: React.FC<Props> = ({
                     Search by Patient ID, Hospital Number (MRN), phone number, or name above — or click an open invoice in the Unpaid Queue — to generate an AkwaRemit ARN and choose Cash, POS, or Bank Transfer.
                   </div>
                 </div>
+              ) : selectedCollectionStatus && !selectedCollectionStatus.hasPendingPayment && !hasExplicitInitialCharge && !allowAdhocCharge ? (
+                <div
+                  data-testid="pos-no-pending-payment-card"
+                  style={{
+                    borderRadius: 16,
+                    border: `1.5px solid ${selectedCollectionStatus.alreadyPaidToday ? '#86EFAC' : '#CBD5E1'}`,
+                    background: selectedCollectionStatus.alreadyPaidToday
+                      ? 'linear-gradient(145deg, #F0FDF4 0%, #ECFDF5 100%)'
+                      : 'linear-gradient(145deg, #F8FAFC 0%, #EFF6FF 100%)',
+                    padding: '22px 20px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 14,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                    <div
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 12,
+                        background: selectedCollectionStatus.alreadyPaidToday ? '#DCFCE7' : '#DBEAFE',
+                        color: selectedCollectionStatus.alreadyPaidToday ? '#059669' : '#1D4ED8',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <CheckCircle2 size={22} />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 15, fontWeight: 900, color: selectedCollectionStatus.alreadyPaidToday ? '#065F46' : C.navy }}>
+                        {selectedCollectionStatus.alreadyPaidToday
+                          ? 'Payment Already Cleared — No Pending Balance (₦0.00)'
+                          : 'No Pending Payment Found (₦0.00 Due)'}
+                      </div>
+                      <div style={{ fontSize: 12.5, color: '#334155', marginTop: 4, lineHeight: 1.5 }}>
+                        {selectedCollectionStatus.alreadyPaidToday
+                          ? `${fullName(patient)} has already settled today's charges (₦${selectedCollectionStatus.paidTodayAmountNgn.toLocaleString()} cleared). Collection is paused to prevent accidental double-charging.`
+                          : `${fullName(patient)} is registered in the hospital directory but currently has no unpaid invoices from Reception, Doctor CPOE, Lab, Pharmacy, or Billing Office.`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {selectedCollectionStatus.latestPayment && (
+                    <div
+                      style={{
+                        background: '#FFFFFF',
+                        borderRadius: 12,
+                        border: '1px solid #BBF7D0',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ fontSize: 12, color: '#334155' }}>
+                        <div style={{ fontWeight: 800, color: '#065F46' }}>
+                          Latest Cleared Receipt: <span style={{ fontFamily: 'monospace' }}>{selectedCollectionStatus.latestPayment.reference}</span>
+                        </div>
+                        <div style={{ color: C.muted, marginTop: 2 }}>
+                          {selectedCollectionStatus.latestPayment.purpose} · {selectedCollectionStatus.latestPayment.method} ·{' '}
+                          {new Date(selectedCollectionStatus.latestPayment.paidAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          {selectedCollectionStatus.latestPayment.cashier ? ` · by ${selectedCollectionStatus.latestPayment.cashier}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <strong style={{ fontSize: 15, color: '#059669' }}>
+                          ₦{selectedCollectionStatus.latestPayment.amountNgn.toLocaleString()}
+                        </strong>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const lp = selectedCollectionStatus.latestPayment!;
+                            printPaymentReceipt({
+                              reference: lp.reference,
+                              patientName: fullName(patient),
+                              hospitalNumber: patient.hospitalNumber,
+                              amount: lp.amountNgn,
+                              method: lp.method,
+                              channel: 'AkwaRemit Reprint',
+                              purpose: lp.purpose,
+                              facilityName,
+                              facilityId,
+                              patientId: patient.id,
+                              cashier: lp.cashier || cashier,
+                              cashierBadge,
+                              skipAkwaRemitSync: true,
+                            });
+                          }}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: 8,
+                            border: '1px solid #059669',
+                            background: '#ECFDF5',
+                            color: '#047857',
+                            fontSize: 11.5,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                          }}
+                        >
+                          <Printer size={13} /> Reprint Receipt
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPatient(null);
+                        setQuery('');
+                        setAmount('0');
+                        setLines([]);
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: 9,
+                        border: `1px solid ${C.border}`,
+                        background: '#FFFFFF',
+                        color: C.navy,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Lookup Another Patient
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const defaultFee = adminSettings.defaultOpdFeeNgn || 5000;
+                        setAllowAdhocCharge(true);
+                        setAmount(String(defaultFee));
+                        setPurpose('Walk-in Consultation');
+                        setLines([{ label: 'Walk-in Consultation (New Charge)', amount: defaultFee }]);
+                        setArn(generateArn());
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: 9,
+                        border: '1px solid #F59E0B',
+                        background: '#FFFBEB',
+                        color: '#B45309',
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      + Add New Walk-in / Ad-hoc Charge
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <>
+              {allowAdhocCharge && selectedCollectionStatus && !selectedCollectionStatus.hasPendingPayment && (
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 10,
+                    background: '#FFFBEB',
+                    border: '1px solid #FDE68A',
+                    color: '#92400E',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <span>⚠️ Ad-hoc Walk-in Charge Mode — patient currently had ₦0.00 pending.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAllowAdhocCharge(false);
+                      setAmount('0');
+                      setLines([]);
+                    }}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: 6,
+                      border: '1px solid #F59E0B',
+                      background: '#FFF',
+                      color: '#B45309',
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Cancel Ad-hoc
+                  </button>
+                </div>
+              )}
+
               {/* ── AKWAREMIT REFERENCE NUMBER (ARN) DISPLAY ── */}
               <div
                 style={{

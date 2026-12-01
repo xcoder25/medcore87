@@ -82,6 +82,7 @@ import {
   resolveStaffByBadge,
 } from '../lib/staffCardStore';
 import NotificationBell from '../components/realtime/NotificationBell';
+import { ThemeSwitcher } from '../components/common/ThemeSwitcher';
 import AlertBanner from '../components/realtime/AlertBanner';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
 import { WardMedRequestsSuite } from '../components/clinical-core/WardMedRequestsSuite';
@@ -2008,6 +2009,8 @@ const handleLockScreen = () => {
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
               Synced
             </span>
+
+            <ThemeSwitcher />
 
             <NotificationBell
               app="MEDCORE_OS"

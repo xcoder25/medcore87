@@ -394,8 +394,40 @@ export const CashierRevenue: React.FC = () => {
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '40px 12px', color: '#94A3B8' }}>
-                  No bills match this filter. Click <strong>New Bill</strong> to issue one.
+                <td colSpan={8} style={{ textAlign: 'center', padding: '40px 12px', color: '#64748B' }}>
+                  {(() => {
+                    const q = search.trim();
+                    if (q) {
+                      const anyMatch = bills.filter(
+                        (b) =>
+                          b.patientName.toLowerCase().includes(q.toLowerCase()) ||
+                          b.id.toLowerCase().includes(q.toLowerCase()) ||
+                          b.patientId.toLowerCase().includes(q.toLowerCase())
+                      );
+                      const paidMatch = anyMatch.filter((b) => b.status === 'paid' || b.status === 'waived');
+                      if (paidMatch.length > 0 && statusFilter === 'pending') {
+                        const paidTotal = paidMatch.reduce((s, b) => s + b.totalNaira, 0);
+                        return (
+                          <span style={{ color: '#047857', fontWeight: 700 }}>
+                            ✓ {paidMatch[0].patientName} ({paidMatch[0].patientId}) has already paid ({formatNaira(paidTotal)} cleared) and has no pending payment.
+                          </span>
+                        );
+                      }
+                      const verif = verifyPatientExists(facilityId, { query: q });
+                      if (verif.valid && verif.patient) {
+                        return (
+                          <span style={{ color: '#0F172A', fontWeight: 700 }}>
+                            {formatFullPatientName(verif.patient)} ({verif.patient.hospitalNumber}) has no pending bills on file.
+                          </span>
+                        );
+                      }
+                    }
+                    return (
+                      <>
+                        No bills match this filter. Click <strong>New Bill</strong> to issue one.
+                      </>
+                    );
+                  })()}
                 </td>
               </tr>
             ) : (

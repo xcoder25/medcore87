@@ -17,6 +17,7 @@ import { listVisits, subscribeReceptionOps, assignVisitTriageAndDepartment } fro
 import {
   listVitals,
   saveVitals,
+  getVitalsForVisit,
   subscribeVitals,
   type VitalsRecord,
 } from '../../lib/nursingVitalsStore';
@@ -308,9 +309,49 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
 
   const [targetDept, setTargetDept] = useState<string>('General OPD');
   const [targetDoctor, setTargetDoctor] = useState<string>('Any available');
+  const [wasLastEdit, setWasLastEdit] = useState(false);
+
+  const existingVisitVitals = useMemo(
+    () => (selectedVisit ? getVitalsForVisit(facilityId, selectedVisit) : undefined),
+    [facilityId, selectedVisit, vitalsLog]
+  );
 
   useEffect(() => {
-    if (selectedVisit) {
+    if (!selectedVisit) {
+      setForm({ ...EMPTY_FORM });
+      return;
+    }
+
+    const existing = getVitalsForVisit(facilityId, selectedVisit);
+    if (existing) {
+      setForm({
+        bpSystolic: existing.bpSystolic !== undefined ? String(existing.bpSystolic) : '',
+        bpDiastolic: existing.bpDiastolic !== undefined ? String(existing.bpDiastolic) : '',
+        pulse: existing.pulse !== undefined ? String(existing.pulse) : '',
+        tempC: existing.tempC !== undefined ? String(existing.tempC) : '',
+        weightKg: existing.weightKg !== undefined ? String(existing.weightKg) : '',
+        heightCm: existing.heightCm !== undefined ? String(existing.heightCm) : '',
+        spo2: existing.spo2 !== undefined ? String(existing.spo2) : '',
+        respRate: existing.respRate !== undefined ? String(existing.respRate) : '',
+        painScore: existing.painScore ?? 0,
+        avpu: existing.avpu || 'Alert',
+        supplementalO2: Boolean(existing.supplementalO2),
+        notes: existing.notes || '',
+      });
+      setTargetDept(
+        existing.routedDepartment ||
+          (selectedVisit.department && selectedVisit.department !== 'Triage' && selectedVisit.department !== 'OPD'
+            ? selectedVisit.department
+            : 'General OPD')
+      );
+      setTargetDoctor(
+        existing.routedDoctor ||
+          (selectedVisit.doctor && selectedVisit.doctor !== 'Triage Nurse'
+            ? selectedVisit.doctor
+            : 'Any available')
+      );
+    } else {
+      setForm({ ...EMPTY_FORM });
       if (selectedVisit.department && selectedVisit.department !== 'Triage' && selectedVisit.department !== 'OPD') {
         setTargetDept(selectedVisit.department);
       } else {
@@ -322,7 +363,7 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         setTargetDoctor('Any available');
       }
     }
-  }, [selectedVisit]);
+  }, [selectedVisit?.id, facilityId]);
 
   const facilityDoctors = useMemo(() => {
     const CLINICAL = new Set(['doctor', 'surgeon', 'medical_director', 'consultant']);
@@ -490,9 +531,13 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         .filter(Boolean)
         .join(' · ');
 
+      const isEdit = Boolean(existingVisitVitals);
       const record = saveVitals({
         facilityId,
         patientId: selectedVisit.patientId,
+        visitId: selectedVisit.id,
+        encounterId: selectedVisit.encounterId,
+        existingVitalsId: existingVisitVitals?.id,
         hospitalNumber: selectedVisit.hospitalNumber,
         patientName: selectedVisit.patientName,
         bpSystolic: form.bpSystolic ? Number(form.bpSystolic) : undefined,
@@ -500,10 +545,14 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         pulse: form.pulse ? Number(form.pulse) : undefined,
         tempC: form.tempC ? Number(form.tempC) : undefined,
         weightKg: form.weightKg ? Number(form.weightKg) : undefined,
+        heightCm: form.heightCm ? Number(form.heightCm) : undefined,
         spo2: form.spo2 ? Number(form.spo2) : undefined,
         respRate: form.respRate ? Number(form.respRate) : undefined,
+        painScore: form.painScore,
         avpu: form.avpu,
         supplementalO2: form.supplementalO2,
+        routedDepartment: targetDept,
+        routedDoctor: targetDoctor,
         notes: [
           form.notes,
           form.heightCm ? `Height: ${form.heightCm}cm (BMI ${analytics.bmi})` : '',
@@ -540,7 +589,11 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         pushNotification({
           facilityId,
           level: analytics.urgency === 'critical' ? 'critical' : 'important',
-          title: analytics.urgency === 'critical' ? '🚨 STAT: Critical Triaged Patient' : 'Triaged Patient Ready',
+          title: isEdit
+            ? 'Triage Vitals Updated'
+            : analytics.urgency === 'critical'
+              ? '🚨 STAT: Critical Triaged Patient'
+              : 'Triaged Patient Ready',
           body: `${selectedVisit.patientName} (${selectedVisit.hospitalNumber}) assigned to ${targetDept}${targetDoctor !== 'Any available' ? ` (Dr. ${targetDoctor})` : ''} · ${summaryStr}`,
           module: 'doctor-portal',
           roleHint: 'doctor',
@@ -550,6 +603,7 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         /* ignore */
       }
 
+      setWasLastEdit(isEdit);
       setLastSaved(record);
       setSavedSuccess(true);
       setForm({ ...EMPTY_FORM });
@@ -606,23 +660,22 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
         v.hospitalNumber.toLowerCase().includes(q);
       if (!matchSearch) return false;
 
-      const isTriaged = vitalsLog.some((r) => r.patientId === v.patientId);
+      const isTriaged = Boolean(getVitalsForVisit(facilityId, v));
       if (filterMode === 'pending') return !isTriaged;
       if (filterMode === 'triaged') return isTriaged;
       if (filterMode === 'critical') return v.triageUrgency === 'critical' || v.triageUrgency === 'urgent';
       return true;
     });
-  }, [queue, vitalsLog, search, filterMode]);
+  }, [queue, vitalsLog, facilityId, search, filterMode]);
 
   const triageCount = useMemo(() => {
-    const triagedIds = new Set(vitalsLog.map((r) => r.patientId));
-    const completed = queue.filter((v) => triagedIds.has(v.patientId)).length;
+    const completed = queue.filter((v) => Boolean(getVitalsForVisit(facilityId, v))).length;
     return {
       total: queue.length,
       pending: queue.length - completed,
       completed,
     };
-  }, [queue, vitalsLog]);
+  }, [queue, vitalsLog, facilityId]);
 
   return (
     <div
@@ -877,10 +930,10 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
             </div>
             <div>
               <div style={{ fontWeight: 800, fontSize: 13, color: '#065F46' }}>
-                Vitals Successfully Committed & Synced
+                {wasLastEdit ? 'Vitals Successfully Updated & Synced' : 'Vitals Successfully Committed & Synced'}
               </div>
               <div style={{ fontSize: 12, color: '#047857' }}>
-                {lastSaved.patientName} ({lastSaved.hospitalNumber}) • Urgency: <strong>{lastSaved.urgency.toUpperCase()}</strong> • Forwarded to Doctor Worklist.
+                {lastSaved.patientName} ({lastSaved.hospitalNumber}) • Urgency: <strong>{lastSaved.urgency.toUpperCase()}</strong> • Routed to <strong>{lastSaved.routedDepartment || targetDept}</strong>.
               </div>
             </div>
           </div>
@@ -1027,7 +1080,8 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
                 ) : (
                   filteredQueue.map((v) => {
                     const isSelected = selectedId === v.id;
-                    const isTriaged = vitalsLog.some((r) => r.patientId === v.patientId);
+                    const visitVitals = getVitalsForVisit(facilityId, v);
+                    const isTriaged = Boolean(visitVitals);
                     const isCrit = v.triageUrgency === 'critical';
                     const isUrg = v.triageUrgency === 'urgent';
 
@@ -1357,6 +1411,45 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
 
                   {/* Telemetry Input Grid */}
                   <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 18 }}>
+                    {existingVisitVitals && (
+                      <div
+                        style={{
+                          padding: '12px 16px',
+                          borderRadius: 12,
+                          background: '#F0FDFA',
+                          border: '1.5px solid #5EEAD4',
+                          color: '#115E59',
+                          fontSize: 12,
+                          lineHeight: 1.45,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div>
+                          <strong>Editing Existing Triage Vitals (Duplicate Logging Blocked):</strong>{' '}
+                          Vitals were already recorded for this triage visit at{' '}
+                          {new Date(existingVisitVitals.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+                          Saving will update this record instead of creating a duplicate. A fresh vital entry is only created if the patient re-enters triage on another visit or day.
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            padding: '3px 9px',
+                            borderRadius: 999,
+                            background: '#0D9488',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          Edit Mode Only
+                        </span>
+                      </div>
+                    )}
+
                     {/* Primary Vitals Row: BP, HR, Temp, SpO2 */}
                     <div
                       style={{
@@ -2073,7 +2166,13 @@ export const NursingTriageStation: React.FC<Props> = ({ session, onClose }) => {
                           }}
                         >
                           <Send size={15} />
-                          <span>{saving ? 'Transmitting to EMR & Routing...' : `Authorize Vitals & Route to ${targetDept}`}</span>
+                          <span>
+                            {saving
+                              ? 'Transmitting to EMR & Routing...'
+                              : existingVisitVitals
+                                ? `Update Vitals & Route to ${targetDept}`
+                                : `Authorize Vitals & Route to ${targetDept}`}
+                          </span>
                         </button>
                       </div>
 

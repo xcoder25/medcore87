@@ -39,6 +39,7 @@ export const FACILITY_KEYS = {
   nursingSbar: 'medcore_os_nursing_sbar_v1',
   wardMedRequests: 'medcore_os_ward_med_requests_v1',
   icuStepDown: 'medcore_os_icu_stepdown_v1',
+  edTrackBoard: 'medcore_os_ed_trackboard_v1',
   customRoles: 'medcore_os_custom_roles_v1',
   rolePermissions: 'medcore_os_role_permissions_v4',
 } as const;

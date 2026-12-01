@@ -158,7 +158,12 @@ export const MODULE_COMPONENTS: Record<ModuleKey, React.ComponentType<any>> = {
   'him-chart': (props: any) => <HimSuite {...props} initialTab="chart" />,
   'him-merge': (props: any) => <HimSuite {...props} initialTab="merge" />,
   'him-docs': (props: any) => <HimSuite {...props} initialTab="docs" />,
-  emergency: EmergencyTriageSuite,
+  emergency: (props: any) => (
+    <EmergencyTriageSuite
+      session={props.session || props.userSession}
+      onNavigate={props.onNavigate}
+    />
+  ),
   theatre: OperatingTheatreSuite,
   icu: CriticalCareIcuSuite,
   pharmacy: PharmacyDispensingSuite,

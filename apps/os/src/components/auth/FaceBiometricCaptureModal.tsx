@@ -346,6 +346,16 @@ export const FaceBiometricCaptureModal: React.FC<FaceBiometricCaptureModalProps>
         triggerNotEnrolled(live.error || 'No facial biometric is enrolled for this account.');
         return;
       }
+      if (live.locked || live.rateLimited) {
+        setLiveSession(null);
+        setErrorMsg(
+          live.error ||
+            'Facial verification is temporarily locked. Please continue with Email OTP.'
+        );
+        updatePhase('paused');
+        setLivenessMode('auto_scan');
+        return;
+      }
       if (live.ok && live.available && live.sessionId && live.region && live.livenessToken) {
         setLiveSession({
           sessionId: live.sessionId,
@@ -366,7 +376,12 @@ export const FaceBiometricCaptureModal: React.FC<FaceBiometricCaptureModalProps>
   }, [isOpen, mode, badgeId, facilityId, stopCamera, triggerNotEnrolled, updatePhase]);
 
   useEffect(() => {
-    if (!isOpen || livenessMode !== 'auto_scan' || notEnrolledHandledRef.current) {
+    if (
+      !isOpen ||
+      livenessMode !== 'auto_scan' ||
+      notEnrolledHandledRef.current ||
+      scanPhaseRef.current === 'paused'
+    ) {
       return;
     }
 
@@ -486,12 +501,32 @@ export const FaceBiometricCaptureModal: React.FC<FaceBiometricCaptureModalProps>
           triggerNotEnrolled(res.error || 'No facial biometric is enrolled for this account.');
           return;
         }
+        if (res.locked || res.rateLimited) {
+          setLiveSession(null);
+          setErrorMsg(
+            res.error ||
+              'Facial verification is temporarily locked. Please continue with Email OTP.'
+          );
+          updatePhase('paused');
+          setLivenessMode('auto_scan');
+          return;
+        }
         failAttemptsRef.current += 1;
-        setErrorMsg(res.error || 'Live camera anti-spoofing check did not pass.');
+        setErrorMsg(res.feedbackHint || res.error || 'Live camera anti-spoofing check did not pass.');
         if (failAttemptsRef.current < MAX_FAIL_ATTEMPTS) {
           const next = await startLiveLivenessSession({ badgeId, facilityId, mode });
           if (mountedRef.current && mode === 'verify' && next.notEnrolled) {
             triggerNotEnrolled(next.error || 'No facial biometric is enrolled for this account.');
+            return;
+          }
+          if (mountedRef.current && (next.locked || next.rateLimited)) {
+            setLiveSession(null);
+            setErrorMsg(
+              next.error ||
+                'Facial verification is temporarily locked. Please continue with Email OTP.'
+            );
+            updatePhase('paused');
+            setLivenessMode('auto_scan');
             return;
           }
           if (
@@ -845,6 +880,17 @@ export const FaceBiometricCaptureModal: React.FC<FaceBiometricCaptureModalProps>
         }
         if (res.biometricUnavailable) {
           triggerServiceUnavailable();
+          return;
+        }
+        if (res.locked || res.rateLimited) {
+          setErrorMsg(
+            res.error ||
+              'Facial verification is temporarily locked. Please continue with Email OTP.'
+          );
+          stopCamera();
+          updatePhase('paused');
+          setRingProgress(0);
+          setLiveGuidance('Facial verification temporarily paused — use Email OTP to sign in.');
           return;
         }
         if (!res.verified) {

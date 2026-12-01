@@ -10,6 +10,7 @@ import {
   Building2, Search, LogOut, ChevronLeft, Lock, Brain, AlertTriangle, Key, ChevronDown,
 } from 'lucide-react';
 import NotificationBell from '../realtime/NotificationBell';
+import { ThemeSwitcher } from '../common/ThemeSwitcher';
 import { GlobalPatientContextBar } from '../clinical-core/GlobalPatientContextBar';
 import { ChangeCredentialsModal } from '../auth/ChangeCredentialsModal';
 import { UserProfileModal } from '../auth/UserProfileModal';
@@ -250,6 +251,7 @@ export const OsAppShell: React.FC<Props> = ({
               />
               <kbd>⌘K</kbd>
             </div>
+            <ThemeSwitcher />
             <NotificationBell app="MEDCORE_OS" facilityId={session.facility || session.hospitalId} session={session} />
             {onOpenAssistant && (
               <button type="button" className="admin-shell-icon-btn" onClick={onOpenAssistant} title="Assistant">

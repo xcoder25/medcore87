@@ -175,7 +175,8 @@ export function listVitals(facilityId: string, patientId: string): VitalRow[] {
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 export function addVital(v: VitalRow) {
-  writeJson(VIT, [v, ...readJson<VitalRow[]>(VIT, [])].slice(0, 5000));
+  const rest = readJson<VitalRow[]>(VIT, []).filter((x) => x.id !== v.id);
+  writeJson(VIT, [v, ...rest].slice(0, 5000));
 }
 
 // ── Clinical notes ────────────────────────────────────────────────────
