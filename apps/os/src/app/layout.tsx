@@ -36,8 +36,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        {/* Zero-flash dark theme bootstrap before React hydration */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem('medcore_os_theme_v1');if(t==='dark'){var r=document.documentElement;r.setAttribute('data-theme','dark');r.classList.add('os-theme-dark');}}catch(e){}})();`,
+          }}
+        />
         <link rel="icon" href="/medcore-logo.png" type="image/png" />
         <link rel="shortcut icon" href="/favicon.ico" />
         <link rel="manifest" href="/manifest.json" />

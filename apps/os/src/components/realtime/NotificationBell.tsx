@@ -13,6 +13,7 @@ import {
   type HospitalNotification,
 } from '../../lib/notificationEngine';
 import { NotificationDetailModal } from '../notifications/NotificationDetailModal';
+import { useThemeMode } from '../../lib/themeStore';
 import {
   getRoleInBasketFolders,
   classifyNotificationForRole,
@@ -56,6 +57,7 @@ export const NotificationBell: React.FC<Props> = ({
   const [activeFolder, setActiveFolder] = useState<string>('all');
   const [selectedNotif, setSelectedNotif] = useState<HospitalNotification | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const isDark = useThemeMode() === 'dark';
 
   const reload = () => {
     const list = listNotifications(fid, false, sessionOpts);
@@ -143,10 +145,11 @@ export const NotificationBell: React.FC<Props> = ({
             width: 420,
             maxWidth: '95vw',
             maxHeight: 580,
-            background: '#fff',
+            background: isDark ? 'rgba(9, 18, 36, 0.97)' : '#fff',
             borderRadius: 14,
-            border: '1px solid #E2E8F0',
-            boxShadow: '0 20px 60px rgba(15,23,42,0.18)',
+            border: isDark ? '1px solid rgba(148, 163, 184, 0.22)' : '1px solid #E2E8F0',
+            boxShadow: isDark ? '0 24px 64px rgba(0, 0, 0, 0.65)' : '0 20px 60px rgba(15,23,42,0.18)',
+            backdropFilter: isDark ? 'blur(18px)' : undefined,
             zIndex: 10050,
             display: 'flex',
             flexDirection: 'column',
@@ -255,8 +258,8 @@ export const NotificationBell: React.FC<Props> = ({
               display: 'flex',
               gap: 0,
               overflowX: 'auto',
-              borderBottom: '1px solid #E2E8F0',
-              background: '#F8FAFC',
+              borderBottom: isDark ? '1px solid rgba(148, 163, 184, 0.16)' : '1px solid #E2E8F0',
+              background: isDark ? 'rgba(15, 28, 54, 0.85)' : '#F8FAFC',
               scrollbarWidth: 'none',
             }}
           >
@@ -369,8 +372,15 @@ export const NotificationBell: React.FC<Props> = ({
                       textAlign: 'left',
                       padding: '11px 14px',
                       border: 'none',
-                      borderBottom: '1px solid #F1F5F9',
-                      background: n.read ? '#fff' : folder.bg,
+                      borderBottom: isDark ? '1px solid rgba(148, 163, 184, 0.12)' : '1px solid #F1F5F9',
+                      background: isDark
+                        ? n.read
+                          ? 'transparent'
+                          : 'rgba(37, 99, 235, 0.14)'
+                        : n.read
+                          ? '#fff'
+                          : folder.bg,
+                      color: isDark ? '#F8FAFC' : '#0F172A',
                       cursor: 'pointer',
                       display: 'flex',
                       gap: 10,
@@ -378,10 +388,18 @@ export const NotificationBell: React.FC<Props> = ({
                       transition: 'background 0.15s',
                     }}
                     onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLButtonElement).style.background = '#F1F5F9';
+                      (e.currentTarget as HTMLButtonElement).style.background = isDark
+                        ? 'rgba(56, 189, 248, 0.12)'
+                        : '#F1F5F9';
                     }}
                     onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLButtonElement).style.background = n.read ? '#fff' : folder.bg;
+                      (e.currentTarget as HTMLButtonElement).style.background = isDark
+                        ? n.read
+                          ? 'transparent'
+                          : 'rgba(37, 99, 235, 0.14)'
+                        : n.read
+                          ? '#fff'
+                          : folder.bg;
                     }}
                   >
                     {/* Folder icon */}
@@ -409,7 +427,7 @@ export const NotificationBell: React.FC<Props> = ({
                           style={{
                             fontWeight: n.read ? 600 : 800,
                             fontSize: 12.5,
-                            color: '#0F172A',
+                            color: isDark ? '#F8FAFC' : '#0F172A',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -433,7 +451,7 @@ export const NotificationBell: React.FC<Props> = ({
                       <div
                         style={{
                           fontSize: 12,
-                          color: '#475569',
+                          color: isDark ? '#CBD5E1' : '#475569',
                           lineHeight: 1.45,
                           display: '-webkit-box',
                           WebkitLineClamp: 2,
@@ -496,8 +514,8 @@ export const NotificationBell: React.FC<Props> = ({
           <div
             style={{
               padding: '8px 14px',
-              borderTop: '1px solid #E2E8F0',
-              background: '#F8FAFC',
+              borderTop: isDark ? '1px solid rgba(148, 163, 184, 0.16)' : '1px solid #E2E8F0',
+              background: isDark ? 'rgba(15, 28, 54, 0.85)' : '#F8FAFC',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',

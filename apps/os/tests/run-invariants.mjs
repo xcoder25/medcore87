@@ -3895,6 +3895,48 @@ test('referrals-and-external-transfers: closed-loop FSM, EMTALA compliance gate,
   assert.ok(regSrc.includes('export const ReferralsManager'));
 });
 
+test('frontdesk-to-accounts-handoff: dedupes rapid sends, matches case-insensitively, routes existing visits & wires drawer send', () => {
+  resetBrowserMocksForTest();
+  const fd = loadTsModule('src/lib/frontDeskAccountsBridge.ts');
+
+  // 1. Rapid duplicate send for same patient + purpose + amount returns existing request (no duplicate invoice)
+  const r1 = fd.sendPaymentRequestToAccounts({
+    facilityId: 'IGH-EKT',
+    facilityName: 'Immanuel General Hospital, Eket',
+    patientId: 'PT-REG-404',
+    hospitalNumber: 'IGH-PT-0404',
+    patientName: 'Ubong Akpan',
+    amountNgn: 2000,
+    purpose: 'New folder · Registration fee',
+    source: 'reception',
+    sentBy: 'Front Desk',
+  });
+  const r2 = fd.sendPaymentRequestToAccounts({
+    facilityId: 'igh-ekt',
+    facilityName: 'Immanuel General Hospital, Eket',
+    patientId: 'pt-reg-404',
+    hospitalNumber: 'igh-pt-0404',
+    patientName: 'Ubong Akpan',
+    amountNgn: 2000,
+    purpose: 'new folder · registration fee',
+    source: 'reception',
+    sentBy: 'Front Desk',
+  });
+  assert.equal(r1.id, r2.id, 'Duplicate awaiting_payment send within 10 minutes must deduplicate');
+
+  // 2. Case-insensitive lookup by lowercase facilityId and lowercase hospitalNumber
+  const found = fd.listAccountsRequests('igh-ekt', { status: 'awaiting_payment', patientId: 'igh-pt-0404' });
+  assert.equal(found.length, 1);
+  assert.equal(found[0].id, r1.id);
+
+  // 3. Static checks on ReceptionWorkspace fixes
+  const rw = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/ReceptionWorkspace.tsx'), 'utf8');
+  assert.ok(rw.includes('fd-send-to-accounts-panel'), 'Drawer must include explicit Send Invoice to Accounts panel');
+  assert.ok(rw.includes('sendToAccountingDesk(selected)'), 'Drawer button must invoke sendToAccountingDesk(selected)');
+  assert.ok(!rw.includes("flash(`⚡ Auto-sent ₦${fee.toLocaleString()} invoice to Accounts"), 'Opening folder must not silently auto-charge');
+  assert.ok(rw.includes('Register & Send Copay (₦'), 'Insured registration button must accurately show copay handoff');
+});
+
 
 
 

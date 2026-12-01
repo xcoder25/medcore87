@@ -10130,109 +10130,418 @@ textarea[aria-invalid="true"]:focus {
 html[data-theme="dark"],
 html.os-theme-dark {
   color-scheme: dark;
-  --os-bg: #050B18;
+  --os-bg: #040915;
   --os-bg-canvas: #060D1E;
   --os-surface: #0B1528;
-  --os-card: rgba(13, 25, 48, 0.78);
-  --os-card-hover: rgba(18, 34, 64, 0.88);
-  --os-border: rgba(148, 163, 184, 0.16);
-  --os-border-subtle: rgba(148, 163, 184, 0.11);
-  --os-border-light: rgba(148, 163, 184, 0.14);
-  --os-border-glow: rgba(56, 189, 248, 0.35);
+  --os-surface-elevated: #111F3A;
+  --os-card: rgba(13, 25, 48, 0.84);
+  --os-card-hover: rgba(18, 35, 66, 0.92);
+  --os-border: rgba(148, 163, 184, 0.18);
+  --os-border-subtle: rgba(148, 163, 184, 0.12);
+  --os-border-light: rgba(148, 163, 184, 0.16);
+  --os-border-glow: rgba(56, 189, 248, 0.42);
 
   --os-text: #F8FAFC;
   --os-text-secondary: #CBD5E1;
   --os-text-muted: #94A3B8;
   --os-text-dim: #64748B;
 
-  --glass-bg: rgba(11, 21, 40, 0.78);
-  --glass-bg-light: rgba(15, 28, 52, 0.84);
-  --glass-border: rgba(148, 163, 184, 0.18);
-  --glass-blur: blur(16px);
-  --glass-blur-heavy: blur(22px);
+  --glass-bg: rgba(10, 20, 39, 0.84);
+  --glass-bg-light: rgba(16, 30, 56, 0.88);
+  --glass-border: rgba(148, 163, 184, 0.2);
+  --glass-blur: blur(18px);
+  --glass-blur-heavy: blur(24px);
 }
 
 html[data-theme="dark"] body,
 html.os-theme-dark body {
-  background: radial-gradient(circle at 12% 8%, rgba(37, 99, 235, 0.16) 0%, transparent 42%),
-              radial-gradient(circle at 88% 12%, rgba(124, 58, 237, 0.14) 0%, transparent 40%),
-              radial-gradient(circle at 50% 92%, rgba(16, 185, 129, 0.08) 0%, transparent 45%),
-              #050B18 !important;
+  background:
+    radial-gradient(circle at 10% 6%, rgba(37, 99, 235, 0.2) 0%, transparent 40%),
+    radial-gradient(circle at 88% 10%, rgba(124, 58, 237, 0.18) 0%, transparent 38%),
+    radial-gradient(circle at 52% 94%, rgba(16, 185, 129, 0.1) 0%, transparent 44%),
+    #040915 !important;
+  background-attachment: fixed !important;
   color: #F8FAFC !important;
 }
 
+/* ── Shells, Main Canvas & Viewports ── */
+html[data-theme="dark"] .os-shell,
+html[data-theme="dark"] .os-workspace-shell,
+html[data-theme="dark"] .os-main-column,
+html[data-theme="dark"] .os-main-viewport,
+html[data-theme="dark"] .os-viewport-content,
+html[data-theme="dark"] .os-active-module-wrap,
+html[data-theme="dark"] .admin-shell,
+html[data-theme="dark"] .admin-shell-main,
+html[data-theme="dark"] .admin-shell-content,
+html[data-theme="dark"] .admin-workspace,
+html[data-theme="dark"] .os-mpi-shell {
+  background: transparent !important;
+  color: #F8FAFC !important;
+}
+
+/* ── Frosted Topbars & Sidebars ── */
 html[data-theme="dark"] .os-top-hud,
 html[data-theme="dark"] .admin-shell-top {
-  background: rgba(8, 16, 33, 0.86) !important;
+  background: rgba(6, 13, 28, 0.84) !important;
   border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
-  backdrop-filter: blur(18px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35) !important;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   color: #F8FAFC !important;
 }
 
+html[data-theme="dark"] .os-sidebar,
 html[data-theme="dark"] .os-sidebar-nav-shell,
 html[data-theme="dark"] .admin-shell-sidebar {
-  background: rgba(7, 14, 29, 0.94) !important;
+  background: linear-gradient(180deg, rgba(6, 13, 28, 0.96) 0%, rgba(4, 9, 21, 0.98) 100%) !important;
   border-right: 1px solid rgba(148, 163, 184, 0.14) !important;
   color: #E2E8F0 !important;
 }
 
-html[data-theme="dark"] .admin-shell,
-html[data-theme="dark"] .admin-shell-content,
-html[data-theme="dark"] .os-viewport-content {
-  background: transparent !important;
-  color: #F8FAFC;
-}
-
-html[data-theme="dark"] .os-card {
-  background: linear-gradient(155deg, rgba(15, 29, 56, 0.84) 0%, rgba(9, 18, 36, 0.92) 100%) !important;
-  border: 1px solid rgba(148, 163, 184, 0.16) !important;
+html[data-theme="dark"] .admin-shell-nav-item:hover,
+html[data-theme="dark"] .os-nav-item-btn:hover {
+  background: rgba(56, 189, 248, 0.1) !important;
   color: #F8FAFC !important;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
-  backdrop-filter: blur(14px);
 }
 
+html[data-theme="dark"] .admin-shell-nav-item.active,
+html[data-theme="dark"] .admin-shell-nav-item.is-active,
+html[data-theme="dark"] .os-nav-item-btn.active {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.35) 0%, rgba(14, 165, 233, 0.24) 100%) !important;
+  border: 1px solid rgba(56, 189, 248, 0.38) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 6px 20px rgba(37, 99, 235, 0.22) !important;
+}
+
+/* ── Topbar Controls, Search, Badges & Profile Pills ── */
 html[data-theme="dark"] .os-top-hud-icon-btn,
 html[data-theme="dark"] .admin-shell-icon-btn,
-html[data-theme="dark"] .os-ghost-btn {
-  background: rgba(15, 28, 52, 0.78) !important;
-  border-color: rgba(148, 163, 184, 0.22) !important;
+html[data-theme="dark"] .os-ghost-btn,
+html[data-theme="dark"] .admin-ghost-full,
+html[data-theme="dark"] .admin-shell-collapse {
+  background: rgba(15, 28, 54, 0.82) !important;
+  border: 1px solid rgba(148, 163, 184, 0.22) !important;
   color: #E2E8F0 !important;
 }
 
+html[data-theme="dark"] .os-top-hud-icon-btn:hover,
+html[data-theme="dark"] .admin-shell-icon-btn:hover,
+html[data-theme="dark"] .os-ghost-btn:hover,
+html[data-theme="dark"] .admin-ghost-full:hover {
+  background: rgba(30, 58, 138, 0.36) !important;
+  border-color: rgba(56, 189, 248, 0.45) !important;
+  color: #FFFFFF !important;
+}
+
 html[data-theme="dark"] .os-top-hud-user,
+html[data-theme="dark"] .os-top-hud-branch,
+html[data-theme="dark"] .os-top-hud-datetime,
 html[data-theme="dark"] .admin-shell-profile,
 html[data-theme="dark"] .admin-shell-facility,
 html[data-theme="dark"] .admin-shell-clock,
 html[data-theme="dark"] .os-top-hud-search,
-html[data-theme="dark"] .admin-shell-search {
-  background: rgba(15, 28, 52, 0.76) !important;
-  border-color: rgba(148, 163, 184, 0.2) !important;
+html[data-theme="dark"] .admin-shell-search,
+html[data-theme="dark"] .os-search-wrap {
+  background: rgba(15, 28, 54, 0.78) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
   color: #E2E8F0 !important;
 }
 
 html[data-theme="dark"] .os-top-hud-facility-name,
+html[data-theme="dark"] .os-top-hud-brand-title,
+html[data-theme="dark"] .os-top-hud-branch-name,
 html[data-theme="dark"] .os-top-hud-user-name,
-html[data-theme="dark"] .admin-shell-brand-text .name {
+html[data-theme="dark"] .admin-shell-brand-text .name,
+html[data-theme="dark"] .admin-shell-facility strong,
+html[data-theme="dark"] .admin-shell-profile strong {
   color: #F8FAFC !important;
 }
 
-html[data-theme="dark"] .os-table th {
-  background: rgba(15, 28, 52, 0.9) !important;
+html[data-theme="dark"] .os-top-hud-brand-sub,
+html[data-theme="dark"] .os-top-hud-branch-role,
+html[data-theme="dark"] .os-top-hud-user-role,
+html[data-theme="dark"] .os-top-hud-search-placeholder {
   color: #94A3B8 !important;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
 }
 
-html[data-theme="dark"] .os-table td {
+/* ── Glassmorphic Cards, KPI Tiles & Admin Workspace Panels ── */
+html[data-theme="dark"] .os-card,
+html[data-theme="dark"] .admin-card,
+html[data-theme="dark"] .admin-quick,
+html[data-theme="dark"] .admin-placeholder,
+html[data-theme="dark"] .metric-box,
+html[data-theme="dark"] .os-mpi-list-item,
+html[data-theme="dark"] .os-register-panel,
+html[data-theme="dark"] .os-empty-state,
+html[data-theme="dark"] .os-role-note,
+html[data-theme="dark"] .os-insight-banner {
+  background: linear-gradient(155deg, rgba(14, 28, 56, 0.86) 0%, rgba(8, 17, 35, 0.94) 100%) !important;
+  border: 1px solid rgba(148, 163, 184, 0.18) !important;
+  color: #F8FAFC !important;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  backdrop-filter: blur(16px);
+}
+
+html[data-theme="dark"] .admin-kpi {
+  background: linear-gradient(150deg, rgba(16, 33, 66, 0.9) 0%, rgba(8, 18, 38, 0.95) 100%) !important;
+  border: 1px solid rgba(96, 165, 250, 0.22) !important;
+  color: #F8FAFC !important;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+}
+
+html[data-theme="dark"] .admin-kpi:hover,
+html[data-theme="dark"] .admin-qa:hover {
+  border-color: rgba(56, 189, 248, 0.45) !important;
+  box-shadow: 0 16px 36px rgba(2, 132, 199, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+  transform: translateY(-2px);
+}
+
+html[data-theme="dark"] .admin-qa {
+  background: rgba(15, 29, 58, 0.8) !important;
+  border: 1px solid rgba(148, 163, 184, 0.18) !important;
+  color: #F1F5F9 !important;
+}
+
+html[data-theme="dark"] .admin-hero {
+  background: linear-gradient(135deg, rgba(15, 31, 64, 0.94) 0%, rgba(23, 37, 84, 0.88) 55%, rgba(13, 74, 78, 0.72) 100%) !important;
+  border: 1px solid rgba(56, 189, 248, 0.24) !important;
+  color: #F8FAFC !important;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+html[data-theme="dark"] .admin-hero-status {
+  background: rgba(15, 23, 42, 0.72) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  color: #E2E8F0 !important;
+}
+
+html[data-theme="dark"] .admin-kpi-value,
+html[data-theme="dark"] .admin-card-title,
+html[data-theme="dark"] .admin-quick-title,
+html[data-theme="dark"] .admin-att-title,
+html[data-theme="dark"] .admin-staff-total,
+html[data-theme="dark"] .admin-status-title,
+html[data-theme="dark"] .metric-val,
+html[data-theme="dark"] .os-role-home-title {
+  color: #F8FAFC !important;
+}
+
+html[data-theme="dark"] .admin-kpi-label,
+html[data-theme="dark"] .admin-att-when,
+html[data-theme="dark"] .admin-status-sub,
+html[data-theme="dark"] .admin-footnote,
+html[data-theme="dark"] .admin-bar-label,
+html[data-theme="dark"] .metric-label,
+html[data-theme="dark"] .metric-sub,
+html[data-theme="dark"] .os-role-home-sub {
+  color: #94A3B8 !important;
+}
+
+html[data-theme="dark"] .admin-card-head,
+html[data-theme="dark"] .admin-access-row,
+html[data-theme="dark"] .admin-dept-row {
+  border-color: rgba(148, 163, 184, 0.14) !important;
+}
+
+html[data-theme="dark"] .admin-bar-track,
+html[data-theme="dark"] .os-logo-progress-track {
+  background: rgba(30, 41, 59, 0.85) !important;
+}
+
+html[data-theme="dark"] .os-chip {
+  background: rgba(30, 41, 59, 0.85) !important;
+  border-color: rgba(148, 163, 184, 0.22) !important;
+  color: #E2E8F0 !important;
+}
+
+/* ── Tables & Data Grids ── */
+html[data-theme="dark"] .os-table-wrap,
+html[data-theme="dark"] .admin-table-wrap {
+  background: rgba(10, 20, 40, 0.86) !important;
+  border: 1px solid rgba(148, 163, 184, 0.16) !important;
+}
+
+html[data-theme="dark"] .os-table th,
+html[data-theme="dark"] .admin-table th,
+html[data-theme="dark"] table thead th {
+  background: rgba(15, 28, 54, 0.94) !important;
+  color: #94A3B8 !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18) !important;
+}
+
+html[data-theme="dark"] .os-table td,
+html[data-theme="dark"] .admin-table td,
+html[data-theme="dark"] table tbody td {
   color: #E2E8F0 !important;
   border-bottom: 1px solid rgba(148, 163, 184, 0.1) !important;
 }
 
+html[data-theme="dark"] .os-main-viewport table tbody tr:hover,
+html[data-theme="dark"] .admin-shell-main table tbody tr:hover,
+html[data-theme="dark"] .os-table tbody tr:hover td,
+html[data-theme="dark"] .admin-table tbody tr:hover td {
+  background-color: rgba(56, 189, 248, 0.08) !important;
+}
+
+/* ── Inputs, Selects, Textareas & Validation ── */
 html[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]),
 html[data-theme="dark"] select,
 html[data-theme="dark"] textarea {
-  background-color: rgba(11, 21, 40, 0.88);
-  border-color: rgba(148, 163, 184, 0.24);
+  background-color: rgba(10, 20, 40, 0.92) !important;
+  border-color: rgba(148, 163, 184, 0.26) !important;
+  color: #F8FAFC !important;
+}
+
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder {
+  color: #64748B !important;
+}
+
+html[data-theme="dark"] select option {
+  background-color: #0B1528;
   color: #F8FAFC;
+}
+
+html[data-theme="dark"] .os-main-viewport input:not([type="checkbox"]):not([type="radio"]):not(.os-cmd-input):hover,
+html[data-theme="dark"] .os-main-viewport select:hover,
+html[data-theme="dark"] .os-main-viewport textarea:hover,
+html[data-theme="dark"] .admin-shell-main input:not([type="checkbox"]):not([type="radio"]):hover,
+html[data-theme="dark"] .admin-shell-main select:hover,
+html[data-theme="dark"] .admin-shell-main textarea:hover {
+  border-color: rgba(96, 165, 250, 0.5) !important;
+}
+
+html[data-theme="dark"] .os-main-viewport input:not([type="checkbox"]):not([type="radio"]):not(.os-cmd-input):focus,
+html[data-theme="dark"] .os-main-viewport select:focus,
+html[data-theme="dark"] .os-main-viewport textarea:focus,
+html[data-theme="dark"] .admin-shell-main input:not([type="checkbox"]):not([type="radio"]):focus,
+html[data-theme="dark"] .admin-shell-main select:focus,
+html[data-theme="dark"] .admin-shell-main textarea:focus {
+  border-color: #38BDF8 !important;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22) !important;
+}
+
+html[data-theme="dark"] .mc-field-invalid,
+html[data-theme="dark"] input[aria-invalid="true"],
+html[data-theme="dark"] select[aria-invalid="true"],
+html[data-theme="dark"] textarea[aria-invalid="true"] {
+  background-color: rgba(127, 29, 29, 0.32) !important;
+  border-color: #F87171 !important;
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.22) !important;
+}
+
+/* ── Dark Scrollbars ── */
+html[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: rgba(6, 13, 28, 0.6) !important;
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28) !important;
+  border-radius: 999px;
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45) !important;
+}
+
+/* ── Smart Inline-Style Dark Glass Harmonization across All Clinical Desks ──
+   Converts legacy inline white/slate light cards & dark-on-light text inside
+   workspace views without affecting colored buttons, alerts, badges, or
+   [data-keep-light="true"] print sheets. */
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background: rgb(255, 255, 255)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background-color: rgb(255, 255, 255)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background: rgb(255, 255, 255)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background-color: rgb(255, 255, 255)"] {
+  background: linear-gradient(155deg, rgba(14, 28, 56, 0.88) 0%, rgba(8, 17, 35, 0.94) 100%) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background: rgb(248, 250, 252)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background-color: rgb(248, 250, 252)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background: rgb(248, 250, 252)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background-color: rgb(248, 250, 252)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background: rgb(249, 250, 251)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background: rgb(249, 250, 251)"] {
+  background: rgba(15, 28, 54, 0.72) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background: rgb(241, 245, 249)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="background-color: rgb(241, 245, 249)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background: rgb(241, 245, 249)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="background-color: rgb(241, 245, 249)"] {
+  background: rgba(23, 39, 71, 0.76) !important;
+}
+
+/* Soft pastel clinical banners -> luminous dark glass tints */
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(239, 246, 255)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(239, 246, 255)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(240, 249, 255)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(240, 249, 255)"] {
+  background: rgba(37, 99, 235, 0.16) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(236, 253, 245)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(236, 253, 245)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(240, 253, 244)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(240, 253, 244)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(240, 253, 250)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(240, 253, 250)"] {
+  background: rgba(16, 185, 129, 0.15) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(254, 243, 199)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(254, 243, 199)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(255, 251, 235)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(255, 251, 235)"] {
+  background: rgba(245, 158, 11, 0.16) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(254, 226, 226)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(254, 226, 226)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(254, 242, 242)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(254, 242, 242)"],
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(255, 241, 242)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(255, 241, 242)"] {
+  background: rgba(239, 68, 68, 0.17) !important;
+}
+
+html[data-theme="dark"] .admin-shell-content [style*="background: rgb(245, 243, 255)"],
+html[data-theme="dark"] .os-main-viewport [style*="background: rgb(245, 243, 255)"] {
+  background: rgba(139, 92, 246, 0.17) !important;
+}
+
+/* Harmonize hardcoded light borders */
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="rgb(226, 232, 240)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="rgb(226, 232, 240)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="rgb(203, 213, 225)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="rgb(203, 213, 225)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="rgb(232, 238, 245)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="rgb(232, 238, 245)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="rgb(229, 231, 235)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="rgb(229, 231, 235)"] {
+  border-color: rgba(148, 163, 184, 0.2) !important;
+}
+
+/* Harmonize hardcoded dark-on-light text into crisp legible off-white */
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(15, 23, 42)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(15, 23, 42)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(11, 18, 32)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(11, 18, 32)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(10, 37, 64)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(10, 37, 64)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(17, 24, 39)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(17, 24, 39)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(30, 41, 59)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(30, 41, 59)"] {
+  color: #F8FAFC !important;
+}
+
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(51, 65, 85)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(51, 65, 85)"],
+html[data-theme="dark"] .admin-shell-content :not([data-keep-light="true"])[style*="color: rgb(71, 85, 105)"],
+html[data-theme="dark"] .os-main-viewport :not([data-keep-light="true"])[style*="color: rgb(71, 85, 105)"] {
+  color: #CBD5E1 !important;
 }
 
 /* Reusable Modern Luminous Glass Cards (adapts cleanly to Light & Dark) */
@@ -10245,8 +10554,18 @@ html[data-theme="dark"] textarea {
 }
 
 html[data-theme="dark"] .mc-glass-panel {
-  border: 1px solid rgba(96, 165, 250, 0.18);
-  background: linear-gradient(160deg, rgba(13, 27, 54, 0.88) 0%, rgba(7, 15, 31, 0.94) 100%);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(96, 165, 250, 0.22);
+  background: linear-gradient(160deg, rgba(13, 27, 54, 0.9) 0%, rgba(7, 15, 31, 0.95) 100%);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(18px);
+}
+
+/* Always preserve crisp ink-on-white when printing clinical documents */
+@media print {
+  html[data-theme="dark"],
+  html[data-theme="dark"] body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    color-scheme: light !important;
+  }
 }

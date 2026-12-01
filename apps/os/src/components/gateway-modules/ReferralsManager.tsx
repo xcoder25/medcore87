@@ -2523,6 +2523,7 @@ export const ReferralsManager: React.FC<ReferralsManagerProps> = ({
             }}
           >
             <div
+              data-keep-light="true"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: '100%',

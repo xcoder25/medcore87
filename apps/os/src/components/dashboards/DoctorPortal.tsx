@@ -18,6 +18,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { UserSession } from '../auth/AuthScreen';
 import { EMRManager } from '../gateway-modules/EMRManager';
 import { ReferralsManager } from '../gateway-modules/ReferralsManager';
+import { useThemeMode } from '../../lib/themeStore';
 import { useRealtimeEvents } from '../../hooks/useRealtimeEvents';
 import { placeOrder, listOrders, subscribeOrders, updateOrderStatus, type ClinicalOrder } from '../../lib/clinicalEventBus';
 import {
@@ -2718,6 +2719,7 @@ const NAV_ITEMS: { key: SubModule; icon: React.ComponentType<any>; label: string
 
 export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate, initialModule }) => {
   const [activeModule, setActiveModule] = useState<SubModule>(initialModule || 'consultation');
+  const isDark = useThemeMode() === 'dark';
 
   useEffect(() => {
     if (initialModule) setActiveModule(initialModule);
@@ -2763,13 +2765,13 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: '#F8FAFC' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: isDark ? 'transparent' : '#F8FAFC' }}>
       {/* Horizontal sub-nav only — no second dark sidebar */}
       <div
         style={{
           flexShrink: 0,
-          background: '#fff',
-          borderBottom: '1px solid #E8EEF5',
+          background: isDark ? 'rgba(9, 18, 36, 0.88)' : '#fff',
+          borderBottom: isDark ? '1px solid rgba(148, 163, 184, 0.16)' : '1px solid #E8EEF5',
           padding: '10px 16px 0',
           display: 'flex',
           flexDirection: 'column',
@@ -2777,12 +2779,12 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-          <Stethoscope size={18} color="#0D9488" />
+          <Stethoscope size={18} color={isDark ? '#2DD4BF' : '#0D9488'} />
           <div>
-            <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0F172A', lineHeight: 1.2 }}>
+            <div style={{ fontSize: '0.95rem', fontWeight: 800, color: isDark ? '#F8FAFC' : '#0F172A', lineHeight: 1.2 }}>
               Clinical workspace
             </div>
-            <div style={{ fontSize: '0.72rem', color: '#64748B' }}>
+            <div style={{ fontSize: '0.72rem', color: isDark ? '#94A3B8' : '#64748B' }}>
               {session.name || 'Doctor'} · {session.role || session.title || 'Medical Officer'} · one desk, no nested portal
             </div>
           </div>
@@ -2791,9 +2793,9 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
             style={{
               fontSize: '0.68rem',
               fontWeight: 700,
-              color: '#0D9488',
-              background: '#CCFBF1',
-              border: '1px solid #99F6E4',
+              color: isDark ? '#5EEAD4' : '#0D9488',
+              background: isDark ? 'rgba(20, 184, 166, 0.18)' : '#CCFBF1',
+              border: isDark ? '1px solid rgba(45, 212, 191, 0.35)' : '1px solid #99F6E4',
               padding: '4px 10px',
               borderRadius: 999,
             }}

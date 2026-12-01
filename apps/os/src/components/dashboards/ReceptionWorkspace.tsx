@@ -968,28 +968,22 @@ export const ReceptionWorkspace: React.FC<Props> = ({ session, initialView = 'ho
     [facilityId, facilityName, session.name, session.badgeId]
   );
 
-  // Auto-send payment request to Accounts whenever Patient Reception View is shown
+  // Sync default Accounts drawer fee/purpose when a patient folder is opened
+  // (NEVER silently auto-charge just for viewing a patient's folder!)
   useEffect(() => {
     if (panelOpen && selected) {
-      const existing = listAccountsRequests(facilityId, { patientId: selected.id });
-      const day = new Date().toISOString().slice(0, 10);
-      const hasActiveToday = existing.some(
-        (r) =>
-          r.sentAt.slice(0, 10) === day &&
-          (r.status === 'awaiting_payment' || r.status === 'paid')
+      setPosPatient(selected);
+      const isInsured = Boolean(
+        selected.category === 'NHIA' ||
+          (selected.insuranceProvider && selected.insuranceProvider !== 'NONE')
       );
-      if (!hasActiveToday) {
-        const fee =
-          selected.category === 'NHIA' || selected.insuranceProvider
-            ? Math.round(DEFAULT_REGISTRATION_FEE_NGN * 0.5)
-            : DEFAULT_REGISTRATION_FEE_NGN;
-        const req = autoSendToAccounts(selected, fee, 'OPD consultation / hospital fee');
-        if (req) {
-          flash(`⚡ Auto-sent ₦${fee.toLocaleString()} invoice to Accounts (${req.invoiceNumber})`);
-        }
-      }
+      const defaultFee = isInsured
+        ? Math.round(DEFAULT_REGISTRATION_FEE_NGN * 0.5)
+        : DEFAULT_REGISTRATION_FEE_NGN;
+      setPosAmount(String(defaultFee));
+      setPosPurpose('OPD consultation / folder fee');
     }
-  }, [panelOpen, selected, facilityId, autoSendToAccounts]);
+  }, [panelOpen, selected]);
 
   const getCalculatedAge = useCallback((dobString: string): string => {
     if (!dobString) return '';
@@ -1300,17 +1294,57 @@ export const ReceptionWorkspace: React.FC<Props> = ({ session, initialView = 'ho
       return;
     }
 
+    const dept = exVisitType.includes('Antenatal')
+      ? 'ANC'
+      : isEmerg
+        ? 'Emergency'
+        : ciDept || 'General OPD';
+    const hasInsurance = Boolean(
+      exSelectedPatient.category === 'NHIA' ||
+        (exSelectedPatient.insuranceProvider && exSelectedPatient.insuranceProvider !== 'NONE')
+    );
+    const alreadyPaidToday = exGate.tone === 'ok';
+    const paymentStatus: 'waived' | 'hmo' | 'paid' | 'pending' = isEmerg
+      ? 'waived'
+      : hasInsurance
+        ? 'hmo'
+        : alreadyPaidToday
+          ? 'paid'
+          : 'pending';
+    const visitFee = isEmerg ? 10000 : getDeptFee(dept) || 5000;
+
+    // Self-pay returning patient with no cleared payment today -> send invoice to Accounts first!
+    // Once Cashier confirms payment, markAccountsRequestPaid automatically queues them to Triage.
+    if (paymentStatus === 'pending' && visitFee > 0) {
+      const req = autoSendToAccounts(
+        exSelectedPatient,
+        visitFee,
+        `${dept} · ${exVisitType || 'Consultation'} fee`
+      );
+      reload();
+      setSelected(exSelectedPatient);
+      setPanelOpen(true);
+      if (req) {
+        flash(
+          `Sent ₦${visitFee.toLocaleString()} ${dept} fee for ${fullName(exSelectedPatient)} to Accounts (${req.invoiceNumber}). Patient will auto-enter Triage once paid.`
+        );
+      } else {
+        flash(`Could not send invoice to Accounts for ${fullName(exSelectedPatient)}. Please retry.`);
+      }
+      return;
+    }
+
     const visit = createPatientEncounter({
       patient: exSelectedPatient,
       facilityId,
-      department: exVisitType.includes('Antenatal') ? 'ANC' : isEmerg ? 'Emergency' : ciDept || 'General OPD',
+      department: dept,
       doctor: 'Any available',
       visitType: vt,
       category: exCategory,
       priority: exPriority,
       reason: exVisitReason,
-      paymentStatus: isEmerg ? 'waived' : (exSelectedPatient.insuranceProvider && exSelectedPatient.insuranceProvider !== 'NONE') ? 'hmo' : 'pending',
-      amount: isEmerg ? 10000 : 5000,
+      paymentStatus,
+      amount: paymentStatus === 'paid' ? 0 : visitFee,
     });
 
     setExCreatedVisit(visit);
@@ -3669,7 +3703,21 @@ export const ReceptionWorkspace: React.FC<Props> = ({ session, initialView = 'ho
                   }}
                 >
                   <CheckCircle2 size={16} />
-                  <span>{reg.insuranceProvider && reg.insuranceProvider !== 'NONE' ? 'Register & Queue to Triage' : 'Register & Send Folder Fee to Accounts'}</span>
+                  <span>
+                    {(() => {
+                      const isInsured = Boolean(
+                        reg.category === 'NHIA' ||
+                          (reg.insuranceProvider && reg.insuranceProvider !== 'NONE')
+                      );
+                      const expectedFee = isInsured
+                        ? Math.round(DEFAULT_REGISTRATION_FEE_NGN * 0.5)
+                        : DEFAULT_REGISTRATION_FEE_NGN;
+                      if (expectedFee <= 0) return 'Register & Queue to Triage';
+                      return isInsured
+                        ? `Register & Send Copay (₦${expectedFee.toLocaleString()}) to Accounts`
+                        : `Register & Send Folder Fee (₦${expectedFee.toLocaleString()}) to Accounts`;
+                    })()}
+                  </span>
                 </button>
               )}
             </div>
@@ -5069,8 +5117,17 @@ export const ReceptionWorkspace: React.FC<Props> = ({ session, initialView = 'ho
                   }
                   setCiType('walkin');
                   if (ciPay === 'pending') {
-                    const fee = Number(ciAmount) || getDeptFee(ciDept);
-                    autoSendToAccounts(selected, fee, `${ciDept} consultation fee`);
+                    const fee = Number(ciAmount) || getDeptFee(ciDept) || DEFAULT_REGISTRATION_FEE_NGN;
+                    const req = autoSendToAccounts(selected, fee, `${ciDept} consultation fee`);
+                    reload();
+                    setWalkStep(1);
+                    setPanelOpen(true);
+                    flash(
+                      req
+                        ? `Sent ₦${fee.toLocaleString()} ${ciDept} fee to Accounts (${req.invoiceNumber}). Patient will auto-enter Triage once Cashier confirms payment.`
+                        : `Could not send invoice to Accounts. Please retry.`
+                    );
+                    return;
                   }
                   doCheckIn(selected);
                   setWalkStep(1);
@@ -5614,50 +5671,155 @@ export const ReceptionWorkspace: React.FC<Props> = ({ session, initialView = 'ho
               {(() => {
                 const gate = getPaymentGate(facilityId, selected.id, selected.hospitalNumber);
                 const reqs = listAccountsRequests(facilityId, { patientId: selected.id });
-                const latestReq = reqs[0];
+                const latestPending = reqs.find((r) => r.status === 'awaiting_payment');
+                const latestReq = latestPending || reqs[0];
+                const pendingAmt = latestPending?.amountNgn ?? gate.balanceNgn;
                 return (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      padding: '16px',
-                      borderRadius: 14,
-                      border: gate.tone === 'wait' ? '1.5px solid #FCD34D' : gate.tone === 'ok' ? '1.5px solid #6EE7B7' : `1px solid ${C.border}`,
-                      background: gate.tone === 'wait' ? 'linear-gradient(135deg,#FFFBEB 0%,#FEF3C7 100%)' : gate.tone === 'ok' ? 'linear-gradient(135deg,#ECFDF5 0%,#D1FAE5 100%)' : '#F8FAFC',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                      <span
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+                    <div
+                      style={{
+                        padding: '16px',
+                        borderRadius: 14,
+                        border: gate.tone === 'wait' ? '1.5px solid #FCD34D' : gate.tone === 'ok' ? '1.5px solid #6EE7B7' : `1px solid ${C.border}`,
+                        background: gate.tone === 'wait' ? 'linear-gradient(135deg,#FFFBEB 0%,#FEF3C7 100%)' : gate.tone === 'ok' ? 'linear-gradient(135deg,#ECFDF5 0%,#D1FAE5 100%)' : '#F8FAFC',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 800,
+                            letterSpacing: '0.04em',
+                            textTransform: 'uppercase',
+                            color: gate.tone === 'wait' ? '#B45309' : gate.tone === 'ok' ? '#047857' : C.muted,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          {gate.tone === 'wait'
+                            ? '⚡ Pending in Accounts Queue'
+                            : gate.tone === 'ok'
+                              ? '✓ Payment Cleared'
+                              : 'No Open Invoice at Accounts'}
+                        </span>
+                        {latestReq && (
+                          <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 700, color: C.navy, background: 'rgba(255,255,255,0.7)', padding: '2px 8px', borderRadius: 6 }}>
+                            {latestReq.invoiceNumber || latestReq.id}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ fontSize: 13, fontWeight: 700, color: gate.tone === 'wait' ? '#92400E' : gate.tone === 'ok' ? '#065F46' : C.navy, lineHeight: 1.4 }}>
+                        {gate.tone === 'wait'
+                          ? `Invoice ₦${(pendingAmt || DEFAULT_REGISTRATION_FEE_NGN).toLocaleString()} is awaiting collection at Accounts.`
+                          : gate.tone === 'ok'
+                            ? 'Payment confirmed · Patient cleared for Triage / Clinic.'
+                            : 'This registered patient currently has ₦0 open balance at Accounts.'}
+                      </div>
+
+                      <p style={{ margin: '8px 0 0', fontSize: 12, color: gate.tone === 'wait' ? '#B45309' : gate.tone === 'ok' ? '#047857' : C.muted, lineHeight: 1.45 }}>
+                        {gate.tone === 'wait'
+                          ? 'Once Cashier confirms payment, patient automatically advances to the Triage Queue for vital signs.'
+                          : gate.tone === 'ok'
+                            ? 'Cleared today. You may send an additional consultation or service charge below if needed.'
+                            : 'Use the form below to send a Folder, OPD Consultation, or Service invoice to Accounts.'}
+                      </p>
+                    </div>
+
+                    {/* Explicit Send Registered Patient to Accounts Form */}
+                    <div
+                      data-testid="fd-send-to-accounts-panel"
+                      style={{
+                        padding: '14px',
+                        borderRadius: 14,
+                        border: `1px solid ${C.border}`,
+                        background: '#FFFFFF',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ fontSize: 11.5, fontWeight: 800, color: C.navy, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Send Invoice to Accounts Desk
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {[
+                          { label: `Folder ₦${DEFAULT_REGISTRATION_FEE_NGN.toLocaleString()}`, amt: String(DEFAULT_REGISTRATION_FEE_NGN), purpose: 'New folder · Registration fee' },
+                          { label: 'OPD ₦5,000', amt: '5000', purpose: 'OPD consultation fee' },
+                          { label: 'Specialist ₦10,000', amt: '10000', purpose: 'Specialist consultation fee' },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              setPosAmount(preset.amt);
+                              setPosPurpose(preset.purpose);
+                            }}
+                            style={{
+                              padding: '4px 9px',
+                              borderRadius: 999,
+                              border: `1px solid ${C.border}`,
+                              background: posAmount === preset.amt ? '#EFF6FF' : '#F8FAFC',
+                              color: posAmount === preset.amt ? '#1D4ED8' : C.navy,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: 8 }}>
+                        <input
+                          type="number"
+                          min={0}
+                          value={posAmount}
+                          onChange={(e) => setPosAmount(e.target.value)}
+                          placeholder="Amount (₦)"
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: `1px solid ${C.border}`,
+                            fontSize: 12.5,
+                            fontWeight: 700,
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={posPurpose}
+                          onChange={(e) => setPosPurpose(e.target.value)}
+                          placeholder="Fee description (e.g. OPD consultation)"
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: `1px solid ${C.border}`,
+                            fontSize: 12.5,
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sendToAccountingDesk(selected);
+                          reload();
+                        }}
                         style={{
-                          fontSize: 11,
+                          width: '100%',
+                          padding: '10px 14px',
+                          borderRadius: 10,
+                          border: 'none',
+                          background: 'linear-gradient(135deg, #059669 0%, #0D9488 100%)',
+                          color: '#FFFFFF',
                           fontWeight: 800,
-                          letterSpacing: '0.04em',
-                          textTransform: 'uppercase',
-                          color: gate.tone === 'wait' ? '#B45309' : gate.tone === 'ok' ? '#047857' : C.muted,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
+                          fontSize: 12.5,
+                          cursor: 'pointer',
                         }}
                       >
-                        {gate.tone === 'wait' ? '⚡ Auto-Sent to Accounts' : gate.tone === 'ok' ? '✓ Payment Cleared' : 'Accounts Handoff'}
-                      </span>
-                      {latestReq && (
-                        <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 700, color: C.navy, background: 'rgba(255,255,255,0.7)', padding: '2px 8px', borderRadius: 6 }}>
-                          {latestReq.invoiceNumber || latestReq.id}
-                        </span>
-                      )}
+                        Send ₦{(Number(posAmount) || 0).toLocaleString()} Invoice to Accounts
+                      </button>
                     </div>
-
-                    <div style={{ fontSize: 13, fontWeight: 700, color: gate.tone === 'wait' ? '#92400E' : gate.tone === 'ok' ? '#065F46' : C.navy, lineHeight: 1.4 }}>
-                      {gate.tone === 'wait'
-                        ? `Invoice ₦${(latestReq?.amountNgn || 5000).toLocaleString()} is in Accounts Queue.`
-                        : `Payment confirmed · Automatically queued for Triage.`}
-                    </div>
-
-                    <p style={{ margin: '8px 0 0', fontSize: 12, color: gate.tone === 'wait' ? '#B45309' : '#047857', lineHeight: 1.45 }}>
-                      {gate.tone === 'wait'
-                        ? 'Patient is currently in the Accounts Queue awaiting payment. Once cashier confirms payment, patient will automatically advance to the Triage Queue for vital signs.'
-                        : 'Patient has cleared payment and automatically moved to the Triage Queue. Nurse will collect vitals and assign department.'}
-                    </p>
                   </div>
                 );
               })()}

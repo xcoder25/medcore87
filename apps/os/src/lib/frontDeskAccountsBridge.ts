@@ -87,18 +87,24 @@ function write(list: FrontDeskAccountsRequest[]) {
   }
 }
 
+function normKey(v?: string | null): string {
+  return String(v || '').trim().toUpperCase();
+}
+
 export function listAccountsRequests(
   facilityId: string,
   opts?: { status?: AccountsRequestStatus | AccountsRequestStatus[]; patientId?: string }
 ): FrontDeskAccountsRequest[] {
-  let list = read().filter((r) => r.facilityId === facilityId);
+  const fid = normKey(facilityId);
+  let list = read().filter((r) => normKey(r.facilityId) === fid);
   if (opts?.status) {
     const st = Array.isArray(opts.status) ? opts.status : [opts.status];
     list = list.filter((r) => st.includes(r.status));
   }
   if (opts?.patientId) {
+    const pid = normKey(opts.patientId);
     list = list.filter(
-      (r) => r.patientId === opts.patientId || r.hospitalNumber === opts.patientId
+      (r) => normKey(r.patientId) === pid || normKey(r.hospitalNumber) === pid
     );
   }
   return list.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
@@ -110,6 +116,8 @@ export function getAccountsRequest(id: string): FrontDeskAccountsRequest | undef
 
 /**
  * Front desk: open folder / register → send invoice to Accounts for collection.
+ * Idempotently deduplicates identical awaiting_payment requests within 10 minutes
+ * so rapid double-clicks or retries never create duplicate charges.
  */
 export function sendPaymentRequestToAccounts(input: {
   facilityId: string;
@@ -125,10 +133,35 @@ export function sendPaymentRequestToAccounts(input: {
   note?: string;
   assignedAccountantBadge?: string;
   assignedAccountantName?: string;
+  allowDuplicate?: boolean;
 }): FrontDeskAccountsRequest {
-  const invId = `INV-FD-${Date.now().toString(36).toUpperCase()}`;
-  const invNum = `FD-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`;
   const amount = Math.max(0, Number(input.amountNgn) || 0);
+  const fid = normKey(input.facilityId);
+  const pid = normKey(input.patientId);
+  const hn = normKey(input.hospitalNumber);
+  const purposeNorm = String(input.purpose || '').trim().toLowerCase();
+
+  // Deduplicate identical awaiting_payment request within 10 minutes
+  if (amount > 0 && !input.allowDuplicate) {
+    const tenMinAgo = Date.now() - 10 * 60 * 1000;
+    const dup = read().find((r) => {
+      if (r.status !== 'awaiting_payment') return false;
+      if (normKey(r.facilityId) !== fid) return false;
+      const samePatient =
+        (pid && normKey(r.patientId) === pid) ||
+        (hn && normKey(r.hospitalNumber) === hn);
+      if (!samePatient) return false;
+      if (Number(r.amountNgn) !== amount) return false;
+      if (String(r.purpose || '').trim().toLowerCase() !== purposeNorm) return false;
+      const sentMs = Date.parse(r.sentAt);
+      return Number.isFinite(sentMs) && sentMs >= tenMinAgo;
+    });
+    if (dup) return dup;
+  }
+
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const invId = `INV-FD-${Date.now().toString(36).toUpperCase()}-${rand}`;
+  const invNum = `FD-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}-${rand.slice(0, 2)}`;
 
   // Shared ledger so POS can collect
   try {
@@ -149,7 +182,7 @@ export function sendPaymentRequestToAccounts(input: {
   }
 
   const row: FrontDeskAccountsRequest = {
-    id: `FDAQ-${Date.now().toString(36).toUpperCase()}`,
+    id: `FDAQ-${Date.now().toString(36).toUpperCase()}-${rand}`,
     facilityId: input.facilityId,
     facilityName: input.facilityName,
     patientId: input.patientId,
