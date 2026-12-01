@@ -1112,6 +1112,7 @@ const handleLockScreen = () => {
   };
   const RoleIcon = currentRoleTheme.icon;
 
+  const isDoctorOrderingRole = ['doctor', 'surgeon', 'medical_director', 'dentist', 'ophthalmologist', 'psychiatrist', 'oncologist'].includes(String(activeRoleKey || userSession?.roleKey || ''));
   const isLabStaff = activeRoleKey === 'lab' || userSession?.roleKey === 'lab';
   // Dynamically load tailored RBAC sidebar content
   const roleNavSections = getRoleNavSections(userSession, (receptionUser || isLabStaff) ? false : showFullDirectory);
@@ -2237,11 +2238,11 @@ const handleLockScreen = () => {
                 <DoctorPortal session={userSession} onNavigate={(k) => handleModuleChange(k as ModuleKey)} initialModule="consultation" />
               ) : activeModule === 'pharmacy' && userSession && (activeRoleKey === 'nurse' || activeRoleKey === 'midwife') ? (
                 <WardMedRequestsSuite session={userSession} onNavigate={(k) => handleModuleChange(k as ModuleKey)} />
-              ) : activeModule === 'pharmacy' && userSession && (activeRoleKey === 'doctor' || activeRoleKey === 'surgeon') ? (
+              ) : activeModule === 'pharmacy' && userSession && isDoctorOrderingRole ? (
                 <DoctorPortal session={userSession} onNavigate={(k) => handleModuleChange(k as ModuleKey)} initialModule="prescriptions" />
-              ) : activeModule === 'laboratory' && userSession && (activeRoleKey === 'doctor' || activeRoleKey === 'surgeon') ? (
+              ) : activeModule === 'laboratory' && userSession && isDoctorOrderingRole ? (
                 <DoctorPortal session={userSession} onNavigate={(k) => handleModuleChange(k as ModuleKey)} initialModule="lab-orders" />
-              ) : activeModule === 'radiology' && userSession && (activeRoleKey === 'doctor' || activeRoleKey === 'surgeon') ? (
+              ) : activeModule === 'radiology' && userSession && isDoctorOrderingRole ? (
                 <DoctorPortal session={userSession} onNavigate={(k) => handleModuleChange(k as ModuleKey)} initialModule="radiology-orders" />
               ) : (
                 <ActiveComponent

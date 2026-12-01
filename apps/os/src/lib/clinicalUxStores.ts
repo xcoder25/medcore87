@@ -4,6 +4,7 @@
 import { listOrders } from './clinicalEventBus';
 import { todayVisits } from './receptionOpsStore';
 import { listPatients, type FacilityPatient } from './patientRegistryStore';
+import { publishFacilityData } from './roleSyncBus';
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -196,13 +197,40 @@ export interface ClinicalNote {
 }
 const NOTES = 'medcore_os_clinical_notes_v1';
 export function listNotes(facilityId: string, patientId?: string): ClinicalNote[] {
-  return readJson<ClinicalNote[]>(NOTES, []).filter(
-    (n) => n.facilityId === facilityId && (!patientId || n.patientId === patientId)
-  );
+  const fid = String(facilityId || '').trim().toUpperCase();
+  const pid = String(patientId || '').trim().toUpperCase();
+  return readJson<ClinicalNote[]>(NOTES, [])
+    .filter((n) => {
+      if (String(n.facilityId || '').trim().toUpperCase() !== fid) return false;
+      if (!pid) return true;
+      return String(n.patientId || '').trim().toUpperCase() === pid;
+    })
+    .sort((a, b) => (b.signedAt || b.createdAt || '').localeCompare(a.signedAt || a.createdAt || ''));
 }
 export function upsertNote(n: ClinicalNote) {
   const all = readJson<ClinicalNote[]>(NOTES, []).filter((x) => x.id !== n.id);
-  writeJson(NOTES, [n, ...all].slice(0, 2000));
+  const next = [n, ...all].slice(0, 2000);
+  writeJson(NOTES, next);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('medcore-clinical-notes', { detail: next }));
+    try {
+      publishFacilityData(n.facilityId || 'IGH-EKT', NOTES, next);
+    } catch {
+      /* offline */
+    }
+  }
+}
+export function subscribeClinicalNotes(cb: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const fn = () => cb();
+  window.addEventListener('medcore-clinical-notes', fn);
+  window.addEventListener('medcore-admin-sync', fn);
+  window.addEventListener('storage', fn);
+  return () => {
+    window.removeEventListener('medcore-clinical-notes', fn);
+    window.removeEventListener('medcore-admin-sync', fn);
+    window.removeEventListener('storage', fn);
+  };
 }
 export const NOTE_TEMPLATES: { id: string; label: string; body: string }[] = [
   {

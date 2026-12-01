@@ -45,10 +45,11 @@ import {
 import { VisitStoryboard } from '../clinical-core/VisitStoryboard';
 import { InBasketPanel } from '../clinical-core/InBasketPanel';
 import { getPatientContext, subscribePatientContext } from '../../lib/patientContextStore';
-import { listPatients, subscribePatients } from '../../lib/patientRegistryStore';
+import { listPatients, subscribePatients, hydratePatientsFromPostgres } from '../../lib/patientRegistryStore';
 import { SearchablePatientSelect } from '../common/SearchablePatientSelect';
 import { emitLiveAction } from '../../lib/liveActions';
 import { useOpdSync, broadcastOpdStage } from '../../hooks/useOpdSync';
+import { refreshDoctorClinicFromCloud } from '../../lib/facilityCloudSync';
 
 interface Props {
   session: UserSession;
@@ -95,8 +96,16 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
     setLastSync(new Date());
   }, []);
 
+  const syncFromCloud = useCallback(() => {
+    void Promise.all([
+      refreshDoctorClinicFromCloud(facilityId).catch(() => {}),
+      hydratePatientsFromPostgres(facilityId).catch(() => 0),
+    ]).finally(reload);
+  }, [facilityId, reload]);
+
   // Belt-and-suspenders: direct store subscriptions (fire immediately on same-tab writes)
   useEffect(() => {
+    syncFromCloud();
     const u1 = subscribeReceptionOps(reload);
     const u2 = subscribeOrders(reload);
     const u3 = subscribePatients(reload);
@@ -105,8 +114,12 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
     const u6 = subscribePatientContext(reload);
     const u7 = subscribeNotifications(reload);
     const u8 = subscribeVitals(reload);
-    return () => { u1(); u2(); u3(); u4(); u5(); u6(); u7(); u8(); };
-  }, [reload]);
+    window.addEventListener('medcore-facility-cloud', reload);
+    return () => {
+      u1(); u2(); u3(); u4(); u5(); u6(); u7(); u8();
+      window.removeEventListener('medcore-facility-cloud', reload);
+    };
+  }, [reload, syncFromCloud]);
 
   // Flash badge when a new critical patient arrives via broadcast
   useEffect(() => {
@@ -270,20 +283,35 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
     reload();
   };
 
+  const openConsultationForVisit = (v: ReceptionVisit) => {
+    try {
+      const regHit = listPatients(facilityId).find(
+        (p) =>
+          p.id === v.patientId ||
+          (v.hospitalNumber &&
+            p.hospitalNumber.toUpperCase() === v.hospitalNumber.toUpperCase())
+      );
+      if (regHit) {
+        setPatientContext(regHit);
+      } else {
+        const parts = (v.patientName || '').split(' ');
+        setPatientContext({
+          id: v.patientId,
+          hospitalNumber: v.hospitalNumber,
+          firstName: parts[0] || v.patientName,
+          lastName: parts.slice(1).join(' ') || '',
+          facilityId,
+        });
+      }
+      sessionStorage.setItem('medcore_active_consult_visit_id', v.id);
+    } catch { /* ignore */ }
+    onNavigate('doctor-portal');
+  };
+
   const takePatient = (v: ReceptionVisit) => {
     setBusyId(v.id);
     updateVisitStatus(v.id, 'with_provider');
     setLastCompleted(null);
-    try {
-      const parts = (v.patientName || '').split(' ');
-      setPatientContext({
-        id: v.patientId,
-        hospitalNumber: v.hospitalNumber,
-        firstName: parts[0] || v.patientName,
-        lastName: parts.slice(1).join(' ') || '',
-        facilityId,
-      });
-    } catch { /* ignore */ }
     emitLiveAction(`Seeing ${v.patientName}`, { module: 'doctor-portal' });
     try {
       pushNotification({
@@ -300,6 +328,7 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
     });
     setTimeout(() => setBusyId(null), 400);
     reload();
+    openConsultationForVisit(v);
   };
 
   const completeVisit = (v: ReceptionVisit) => {
@@ -760,7 +789,7 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
                   Active queue · Triage vitals · Next-up patient caller
                 </div>
               </div>
-              <button type="button" className="os-ghost-btn mc-btn-live" onClick={reload}>
+              <button type="button" className="os-ghost-btn mc-btn-live" onClick={syncFromCloud}>
                 <RefreshCw size={13} /> Refresh
               </button>
             </div>
@@ -935,6 +964,26 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
                     >
                       {withMe[0].vitalsSummary || 'Triage vitals on file'}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => openConsultationForVisit(withMe[0])}
+                      style={{
+                        padding: '10px 16px',
+                        borderRadius: 10,
+                        border: 'none',
+                        background: 'linear-gradient(135deg, #2563EB, #7C3AED)',
+                        color: '#fff',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        boxShadow: '0 4px 12px rgba(37, 99, 235, 0.28)',
+                      }}
+                    >
+                      <Stethoscope size={16} /> Open Consultation
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1499,23 +1548,42 @@ export const DoctorDeskHome: React.FC<Props> = ({ session, onNavigate }) => {
                             </button>
                           )}
                           {v.status === 'with_provider' && (
-                            <button
-                              type="button"
-                              className={`mc-btn-live${busyId === v.id ? ' is-busy' : ''}`}
-                              onClick={() => completeVisit(v)}
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: '4px 8px',
-                                borderRadius: 6,
-                                border: 'none',
-                                background: '#ECFDF5',
-                                color: '#047857',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              Complete
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="mc-btn-live"
+                                onClick={() => openConsultationForVisit(v)}
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  padding: '4px 8px',
+                                  borderRadius: 6,
+                                  border: 'none',
+                                  background: '#DBEAFE',
+                                  color: '#1D4ED8',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Consult
+                              </button>
+                              <button
+                                type="button"
+                                className={`mc-btn-live${busyId === v.id ? ' is-busy' : ''}`}
+                                onClick={() => completeVisit(v)}
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  padding: '4px 8px',
+                                  borderRadius: 6,
+                                  border: 'none',
+                                  background: '#ECFDF5',
+                                  color: '#047857',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Complete
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"

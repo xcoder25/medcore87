@@ -55,6 +55,7 @@ const KEY_EVENTS: Record<string, string[]> = {
   [FACILITY_KEYS.theatre]: ['medcore-theatre-cases', 'medcore-admin-sync'],
   [FACILITY_KEYS.vitals]: ['medcore-vitals', 'medcore-admin-sync'],
   clinical_vitals: ['medcore-vitals', 'medcore-admin-sync'],
+  medcore_os_clinical_notes_v1: ['medcore-clinical-notes', 'medcore-admin-sync'],
   [KARDEX_KEY]: ['medcore-nursing-kardex', 'medcore-admin-sync'],
   [SBAR_KEY]: ['medcore-nursing-sbar', 'medcore-admin-sync'],
   [WARD_MED_REQUESTS_KEY]: ['medcore-ward-med-requests', 'medcore-admin-sync'],
@@ -268,6 +269,13 @@ const BILLING_SYNC_KEYS = [
   'medcore_os_reception_ops_v2',
 ];
 
+const DOCTOR_CLINIC_SYNC_KEYS = [
+  'medcore_os_reception_ops_v2',
+  'medcore_os_nursing_vitals_v1',
+  'medcore_os_clinical_orders_v1',
+  'medcore_os_clinical_notes_v1',
+];
+
 /**
  * Pull latest Front Desk payment requests, patient bill lines, and reception receipts from Cloud
  * and merge them into RAM + trigger UI subscribers immediately.
@@ -276,6 +284,15 @@ export async function refreshAccountsBillingFromCloud(facilityId: string): Promi
   if (typeof window === 'undefined' || !facilityId) return;
   const applyKey = (key: string, value: unknown) => applyFacilityRemoteKey(key, value);
   await hydrateFacilityKeysFromCloud(facilityId, BILLING_SYNC_KEYS, applyKey);
+}
+
+/**
+ * Pull latest Doctor clinic queue, triage vitals, orders, and signed SOAP notes from Cloud.
+ */
+export async function refreshDoctorClinicFromCloud(facilityId: string): Promise<void> {
+  if (typeof window === 'undefined' || !facilityId) return;
+  const applyKey = (key: string, value: unknown) => applyFacilityRemoteKey(key, value);
+  await hydrateFacilityKeysFromCloud(facilityId, DOCTOR_CLINIC_SYNC_KEYS, applyKey);
 }
 
 /**

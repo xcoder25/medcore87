@@ -169,8 +169,13 @@ function save(state: OpsState) {
   } catch { /* ignore */ }
 }
 
+function normFac(v?: string | null): string {
+  return String(v || '').trim().toUpperCase();
+}
+
 export function listVisits(facilityId: string): ReceptionVisit[] {
-  return load().visits.filter((v) => v.facilityId === facilityId);
+  const fid = normFac(facilityId);
+  return load().visits.filter((v) => normFac(v.facilityId) === fid);
 }
 
 export function todayVisits(facilityId: string): ReceptionVisit[] {
@@ -291,9 +296,28 @@ export function checkInPatient(input: {
 export function updateVisitStatus(visitId: string, status: QueueStatus) {
   const state = load();
   let changedVisit: ReceptionVisit | undefined;
+  const now = new Date().toISOString();
   state.visits = state.visits.map((v) => {
     if (v.id !== visitId) return v;
-    changedVisit = { ...v, status };
+    const nextEncounterStatus: EncounterStatus | undefined =
+      status === 'with_provider' || status === 'in_consultation' || status === 'IN_CONSULTATION'
+        ? 'IN_CONSULTATION'
+        : status === 'completed' || status === 'COMPLETED'
+          ? 'COMPLETED'
+          : status === 'admitted' || status === 'ADMITTED'
+            ? 'ADMITTED'
+            : status === 'cancelled' || status === 'CANCELLED'
+              ? 'CANCELLED'
+              : status === 'no_show' || status === 'NO_SHOW'
+                ? 'NO_SHOW'
+                : v.encounterStatus;
+    changedVisit = {
+      ...v,
+      status,
+      encounterStatus: nextEncounterStatus,
+      completedAt:
+        status === 'completed' || status === 'COMPLETED' ? v.completedAt || now : v.completedAt,
+    };
     return changedVisit;
   });
   save(state);
@@ -315,12 +339,14 @@ export function markPatientWithProvider(
   doctorName?: string
 ): ReceptionVisit | null {
   const state = load();
-  const ref = (patientRef || '').toLowerCase();
+  const fid = normFac(facilityId);
+  const ref = (patientRef || '').trim().toLowerCase();
   let updated: ReceptionVisit | null = null;
   state.visits = state.visits.map((v) => {
-    if (v.facilityId !== facilityId) return v;
+    if (normFac(v.facilityId) !== fid) return v;
     if (v.status === 'completed' || v.status === 'cancelled' || v.status === 'no_show') return v;
     const match =
+      v.id.toLowerCase() === ref ||
       v.patientId.toLowerCase() === ref ||
       v.hospitalNumber.toLowerCase() === ref ||
       v.patientName.toLowerCase() === ref;
@@ -329,6 +355,7 @@ export function markPatientWithProvider(
       updated = {
         ...v,
         status: 'with_provider',
+        encounterStatus: 'IN_CONSULTATION',
         doctor: doctorName?.trim() || v.doctor,
       };
       return updated;

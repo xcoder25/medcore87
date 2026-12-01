@@ -4002,6 +4002,104 @@ test('registered-patient-pending-bill-sync: collection status, non-destructive m
   assert.ok(accSrc.includes('listAccountsRequests(facilityId, { patientId: pt.id })'), 'Billing Office search must include Front Desk accounts requests');
 });
 
+test('doctor-orders-realtime-no-demo: live lab/imaging ordering, cloud-polled, no demo radiology seed, all doctor roles routed', () => {
+  const radSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/clinical-core/RadiologyPacsSuite.tsx'), 'utf8');
+  assert.ok(!radSrc.includes('Michael James'), 'Radiology must not seed demo patients');
+  assert.ok(!radSrc.includes('Dahlia nen Arcade'), 'Radiology must not seed demo patients');
+  assert.ok(!radSrc.includes('Chioma Etim') || radSrc.includes('DEMO_IDS'), 'Legacy demo studies must be purged');
+
+  const portalSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/DoctorPortal.tsx'), 'utf8');
+  const labStart = portalSrc.indexOf('const LabOrdersView');
+  const radStart = portalSrc.indexOf('const RadiologyOrdersView');
+  assert.ok(labStart > 0 && radStart > labStart);
+  const labBlock = portalSrc.slice(labStart, radStart);
+  assert.ok(labBlock.includes('refreshDoctorClinicFromCloud(facilityId)'), 'Lab ordering must pull orders from Cloud');
+  assert.ok(labBlock.includes('setInterval(pull, 8000)'), 'Lab ordering must poll live');
+  assert.ok(portalSrc.slice(radStart, radStart + 4000).includes('refreshDoctorClinicFromCloud(facilityId)'), 'Imaging ordering must pull orders from Cloud');
+
+  const pageSrc = fs.readFileSync(path.join(OS_ROOT, 'src/app/page.tsx'), 'utf8');
+  assert.ok(pageSrc.includes('const isDoctorOrderingRole'), 'All doctor-type roles must route to live ordering views');
+  assert.ok(pageSrc.includes("activeModule === 'radiology' && userSession && isDoctorOrderingRole"));
+  assert.ok(pageSrc.includes("activeModule === 'laboratory' && userSession && isDoctorOrderingRole"));
+});
+
+test('doctor-queue-to-consultation: Doctor picks queued patient, persists SOAP note, and completes encounter end-to-end', () => {
+  resetBrowserMocksForTest();
+  const ops = loadTsModule('src/lib/receptionOpsStore.ts');
+  const ux = loadTsModule('src/lib/clinicalUxStores.ts');
+
+  // 1. Check in a triaged patient waiting for Doctor
+  const visit = ops.createPatientEncounter({
+    facilityId: 'IGH-EKT',
+    department: 'General OPD',
+    doctor: 'Any available',
+    reason: 'Persistent fever and headache x 3 days',
+    paymentStatus: 'paid',
+    patient: {
+      id: 'PT-DOC-77',
+      hospitalNumber: 'IGH-PT-0077',
+      firstName: 'Emem',
+      lastName: 'Bassey',
+      dob: '1991-04-12',
+      sex: 'Female',
+      phone: '08031234567',
+      facilityId: 'IGH-EKT',
+      facilityName: 'Immanuel General Hospital, Eket',
+      status: 'active',
+      registeredAt: new Date().toISOString(),
+    },
+  });
+
+  // 2. Doctor queue lists the patient (case-insensitive facilityId)
+  const q1 = ops.visitsForDoctor('igh-ekt', 'Dr. Okon Udoh');
+  assert.equal(q1.length, 1);
+  assert.equal(q1[0].id, visit.id);
+
+  // 3. Doctor picks patient -> transitions cleanly to with_provider + IN_CONSULTATION
+  ops.updateVisitStatus(visit.id, 'with_provider');
+  const q2 = ops.visitsForDoctor('IGH-EKT', 'Dr. Okon Udoh');
+  assert.equal(q2[0].status, 'with_provider');
+  assert.equal(q2[0].encounterStatus, 'IN_CONSULTATION');
+
+  // 4. Doctor saves & signs SOAP note -> persisted in clinicalUxStores
+  ux.upsertNote({
+    id: 'SOAP-TEST-77',
+    facilityId: 'IGH-EKT',
+    patientId: 'PT-DOC-77',
+    patientName: 'Emem Bassey',
+    type: 'soap',
+    title: 'SOAP Consultation · Uncomplicated Malaria',
+    body: 'S: Fever x 3 days\n\nA: Uncomplicated Malaria\n\nP: ACT + Paracetamol',
+    author: 'Dr. Okon Udoh',
+    createdAt: new Date().toISOString(),
+    signed: true,
+    signedAt: new Date().toISOString(),
+  });
+  const savedNotes = ux.listNotes('igh-ekt', 'pt-doc-77');
+  assert.equal(savedNotes.length, 1);
+  assert.equal(savedNotes[0].signed, true);
+
+  // 5. Doctor completes visit -> transitions to completed + COMPLETED + completedAt
+  ops.updateVisitStatus(visit.id, 'completed');
+  const q3 = ops.visitsForDoctor('IGH-EKT', 'Dr. Okon Udoh');
+  assert.equal(q3[0].status, 'completed');
+  assert.equal(q3[0].encounterStatus, 'COMPLETED');
+  assert.ok(q3[0].completedAt);
+
+  // 6. UI wiring invariants: ConsultationView uses live visitsForDoctor, never hardcoded APPOINTMENTS, and DoctorDeskHome routes to consultation
+  const portalSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/DoctorPortal.tsx'), 'utf8');
+  assert.ok(portalSrc.includes('data-testid="doctor-consult-queue"'), 'ConsultationView must render live Doctor queue picker');
+  assert.ok(portalSrc.includes('visitsForDoctor(facilityId, doctorName)'), 'ConsultationView must read live visitsForDoctor queue');
+  assert.ok(!portalSrc.includes("APPOINTMENTS.filter(a => a.status === 'waiting'"), 'ConsultationView must NOT read empty hardcoded APPOINTMENTS');
+  assert.ok(portalSrc.includes('upsertNote(note)'), 'Save & Sign SOAP Note must persist to clinicalUxStores');
+  assert.ok(portalSrc.includes('Sign &amp; Complete Visit'), 'ConsultationView must provide Sign & Complete Visit action');
+  assert.ok(portalSrc.includes("if (k === 'doctor-portal') setActiveModule('consultation')"), 'DoctorPortal must route doctor-portal to consultation');
+
+  const deskSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/DoctorDeskHome.tsx'), 'utf8');
+  assert.ok(deskSrc.includes('openConsultationForVisit(v)'), 'Picking a patient on DoctorDeskHome must open Consultation workspace');
+  assert.ok(deskSrc.includes('Open Consultation'), 'Active consultation banner must include Open Consultation CTA');
+});
+
 
 
 

@@ -6,13 +6,21 @@ import {
   listAppointments,
   updateAppointmentStatus,
   subscribeReceptionOps,
+  visitsForDoctor,
+  updateVisitStatus,
   type ReceptionAppointment,
+  type ReceptionVisit,
 } from '../../lib/receptionOpsStore';
 import { getHealthCardLivePacket, subscribeHealthCardBindings } from '../../lib/healthCardAiBinding';
 import { useFormDraft } from '../../lib/formDraftStore';
 import { FormDraftBanner } from '../common/FormDraftBanner';
 import { appendAudit } from '../../lib/auditLogStore';
 import { getAdminSettings } from '../../lib/adminSettingsStore';
+import { listNotes, upsertNote, subscribeClinicalNotes, type ClinicalNote } from '../../lib/clinicalUxStores';
+import { listVitals as listNursingVitals, getVitalsForVisit, subscribeVitals } from '../../lib/nursingVitalsStore';
+import { pushNotification } from '../../lib/notificationEngine';
+import { broadcastOpdStage } from '../../hooks/useOpdSync';
+import { refreshDoctorClinicFromCloud } from '../../lib/facilityCloudSync';
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { UserSession } from '../auth/AuthScreen';
@@ -29,12 +37,12 @@ import {
   subscribeIntelligence,
   type BpaAlert,
 } from '../../lib/clinicalIntelligenceEngine';
-import { listPatients, subscribePatients, type FacilityPatient } from '../../lib/patientRegistryStore';
+import { listPatients, subscribePatients, hydratePatientsFromPostgres, type FacilityPatient } from '../../lib/patientRegistryStore';
 import { emitLiveAction } from '../../lib/liveActions';
 import { liveAlert } from '../../lib/manualActions';
 import { DoctorDeskHome } from './DoctorDeskHome';
 import { PatientChartBanner } from '../clinical-core/PatientChartBanner';
-import { setPatientContext } from '../../lib/patientContextStore';
+import { setPatientContext, getPatientContext } from '../../lib/patientContextStore';
 import { SearchablePatientSelect } from '../common/SearchablePatientSelect';
 import { InteractiveSearchBar, SearchSuggestion } from '../common/InteractiveSearchBar';
 import {
@@ -46,7 +54,7 @@ import {
   ChevronDown, ChevronUp, Save, X, Check,
   AlertCircle, LogOut, Menu, Printer, Trash2,
   FileCheck, ShieldCheck, HeartPulse,
-  ChevronsRight, LifeBuoy, UserCheck, ExternalLink
+  ChevronsRight, LifeBuoy, UserCheck, ExternalLink, RefreshCw, Phone
 } from 'lucide-react';
 import { AmbientSoapPanel } from '../clinical-core/AmbientSoapPanel';
 import { ClinicalVisionScannerModal } from '../clinical-core/ClinicalVisionScannerModal';
@@ -690,11 +698,35 @@ const PatientsView: React.FC = () => {
 
 // -- CONSULTATION (SOAP) -------------------------------------------------------
 
+interface ActiveConsultPatient {
+  patientId: string;
+  hospitalNumber: string;
+  name: string;
+  age?: number;
+  gender?: string;
+  department: string;
+  diagnosis: string;
+  allergies: string[];
+  queueNumber?: string;
+  triageUrgency?: 'routine' | 'urgent' | 'critical';
+  vitalsSummary?: string;
+  vitals: { bp?: string; hr?: number; temp?: number; spo2?: number; rr?: number; weight?: number };
+  reason?: string;
+  visit?: ReceptionVisit | null;
+  regPatient?: FacilityPatient | null;
+}
+
 const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: SubModule) => void }> = ({ session, onQuickNav }) => {
   const facilityId = session?.hospitalId || 'IGH-EKT';
+  const doctorName = session?.name || 'Doctor';
+  const isDark = useThemeMode() === 'dark';
   const adminSettings = getAdminSettings(facilityId);
+
+  const [tick, setTick] = useState(0);
   const [step, setStep] = useState<'select' | 'consult'>('select');
-  const [patient, setPatient] = useState<Patient | null>(null);
+  const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
+  const [activePatientRef, setActivePatientRef] = useState<{ patientId: string; hospitalNumber: string; name: string } | null>(null);
+  const [walkinPatientId, setWalkinPatientId] = useState('');
   const [showAdmitModal, setShowAdmitModal] = useState(false);
   const [showVisionModal, setShowVisionModal] = useState(false);
   const [chiefComplaint, setChiefComplaint] = useState('');
@@ -704,11 +736,272 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
   const [assessment, setAssessment] = useState('');
   const [plan, setPlan] = useState('');
   const [soapTab, setSoapTab] = useState<'S' | 'O' | 'A' | 'P'>('S');
+  const [consultNotice, setConsultNotice] = useState<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>(null);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [autoPickedOnce, setAutoPickedOnce] = useState(false);
+
+  const bump = () => setTick((n) => n + 1);
+
+  const syncClinicFromCloud = () => {
+    setSyncingQueue(true);
+    void Promise.all([
+      refreshDoctorClinicFromCloud(facilityId).catch(() => {}),
+      hydratePatientsFromPostgres(facilityId).catch(() => 0),
+    ]).finally(() => {
+      setSyncingQueue(false);
+      bump();
+    });
+  };
+
+  useEffect(() => {
+    syncClinicFromCloud();
+    const u1 = subscribeReceptionOps(bump);
+    const u2 = subscribePatients(bump);
+    const u3 = subscribeVitals(bump);
+    const u4 = subscribeClinicalNotes(bump);
+    window.addEventListener('medcore-facility-cloud', bump);
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      window.removeEventListener('medcore-facility-cloud', bump);
+    };
+  }, [facilityId]);
+
+  const facilityPatients = useMemo(() => {
+    void tick;
+    return listPatients(facilityId);
+  }, [facilityId, tick]);
+
+  const queueVisits = useMemo(() => {
+    void tick;
+    const all = visitsForDoctor(facilityId, doctorName).filter(
+      (v) => v.status !== 'cancelled' && v.status !== 'completed' && v.status !== 'no_show'
+    );
+    const urgencyScore = (u?: string) => (u === 'critical' ? 3 : u === 'urgent' ? 2 : 1);
+    return [...all].sort((a, b) => {
+      if (a.status === 'with_provider' && b.status !== 'with_provider') return -1;
+      if (b.status === 'with_provider' && a.status !== 'with_provider') return 1;
+      if (a.status === 'called' && b.status !== 'called') return -1;
+      if (b.status === 'called' && a.status !== 'called') return 1;
+      const diff = urgencyScore(b.triageUrgency) - urgencyScore(a.triageUrgency);
+      if (diff !== 0) return diff;
+      return (a.checkedInAt || '').localeCompare(b.checkedInAt || '');
+    });
+  }, [facilityId, doctorName, tick]);
+
+  const inConsultVisits = useMemo(
+    () => queueVisits.filter((v) => v.status === 'with_provider'),
+    [queueVisits]
+  );
+  const waitingVisits = useMemo(
+    () => queueVisits.filter((v) => v.status === 'waiting' || v.status === 'called'),
+    [queueVisits]
+  );
+
+  const findFacilityPatient = (patientId?: string, hospitalNumber?: string): FacilityPatient | null => {
+    const pid = String(patientId || '').trim().toUpperCase();
+    const hn = String(hospitalNumber || '').trim().toUpperCase();
+    if (!pid && !hn) return null;
+    return (
+      facilityPatients.find(
+        (p) =>
+          (pid && (p.id.toUpperCase() === pid || p.hospitalNumber.toUpperCase() === pid)) ||
+          (hn && (p.hospitalNumber.toUpperCase() === hn || p.id.toUpperCase() === hn))
+      ) || null
+    );
+  };
+
+  const openVisitInConsult = (visit: ReceptionVisit, markActive: boolean) => {
+    if (markActive && visit.status !== 'with_provider') {
+      updateVisitStatus(visit.id, 'with_provider');
+      emitLiveAction(`Seeing ${visit.patientName} · ${visit.queueNumber}`, { module: 'doctor-portal' });
+      try {
+        pushNotification({
+          facilityId,
+          level: 'info',
+          title: 'Consult started',
+          body: `${visit.patientName} · with ${doctorName} · ${visit.department}`,
+          module: 'reception',
+        });
+      } catch {
+        /* ignore */
+      }
+      broadcastOpdStage('medcore_reception', {
+        facilityId,
+        patientId: visit.patientId,
+        visitId: visit.id,
+        stage: 'with_provider',
+        patientName: visit.patientName,
+      });
+    }
+    const regHit = findFacilityPatient(visit.patientId, visit.hospitalNumber);
+    try {
+      if (regHit) {
+        setPatientContext(regHit);
+      } else {
+        const parts = (visit.patientName || '').split(' ');
+        setPatientContext({
+          id: visit.patientId,
+          hospitalNumber: visit.hospitalNumber,
+          firstName: parts[0] || visit.patientName,
+          lastName: parts.slice(1).join(' ') || '',
+          facilityId,
+        });
+      }
+      sessionStorage.setItem('medcore_active_consult_visit_id', visit.id);
+    } catch {
+      /* ignore */
+    }
+    setActiveVisitId(visit.id);
+    setActivePatientRef({
+      patientId: regHit?.id || visit.patientId,
+      hospitalNumber: regHit?.hospitalNumber || visit.hospitalNumber || visit.patientId,
+      name: visit.patientName || [regHit?.firstName, regHit?.lastName].filter(Boolean).join(' ') || 'Patient',
+    });
+    if (visit.presentingComplaints || visit.reason) {
+      setChiefComplaint((prev) => prev || visit.presentingComplaints || visit.reason || '');
+    }
+    setConsultNotice(null);
+    setStep('consult');
+    bump();
+  };
+
+  const openFacilityPatientInConsult = (fp: FacilityPatient) => {
+    const existingVisit = queueVisits.find(
+      (v) =>
+        v.patientId.toUpperCase() === fp.id.toUpperCase() ||
+        v.hospitalNumber.toUpperCase() === fp.hospitalNumber.toUpperCase()
+    );
+    if (existingVisit) {
+      openVisitInConsult(existingVisit, true);
+      return;
+    }
+    try {
+      setPatientContext(fp);
+      sessionStorage.removeItem('medcore_active_consult_visit_id');
+    } catch {
+      /* ignore */
+    }
+    setActiveVisitId(null);
+    setActivePatientRef({
+      patientId: fp.id,
+      hospitalNumber: fp.hospitalNumber || fp.id,
+      name: [fp.firstName, fp.middleName, fp.lastName].filter(Boolean).join(' ') || fp.name || 'Patient',
+    });
+    setConsultNotice(null);
+    setStep('consult');
+  };
+
+  // Auto-open patient when arriving from DoctorDeskHome ("Start Consultation" / "Open Consultation") or resuming active consult
+  useEffect(() => {
+    if (autoPickedOnce || step === 'consult') return;
+    let targetVisitId = '';
+    try {
+      targetVisitId = sessionStorage.getItem('medcore_active_consult_visit_id') || '';
+    } catch {
+      /* ignore */
+    }
+    if (targetVisitId) {
+      const hit = queueVisits.find((v) => v.id === targetVisitId);
+      if (hit) {
+        setAutoPickedOnce(true);
+        openVisitInConsult(hit, hit.status !== 'with_provider');
+        return;
+      }
+    }
+    if (inConsultVisits.length > 0) {
+      setAutoPickedOnce(true);
+      openVisitInConsult(inConsultVisits[0], false);
+      return;
+    }
+    const ctx = getPatientContext();
+    if (ctx && targetVisitId) {
+      const regHit = findFacilityPatient(ctx.patientId, ctx.hospitalNumber);
+      if (regHit) {
+        setAutoPickedOnce(true);
+        openFacilityPatientInConsult(regHit);
+      }
+    }
+  }, [queueVisits, inConsultVisits, autoPickedOnce, step]);
+
+  const activeConsult: ActiveConsultPatient | null = useMemo(() => {
+    void tick;
+    const visit = activeVisitId ? queueVisits.find((v) => v.id === activeVisitId) || null : null;
+    const refPid = visit?.patientId || activePatientRef?.patientId;
+    const refHn = visit?.hospitalNumber || activePatientRef?.hospitalNumber;
+    const reg = findFacilityPatient(refPid, refHn);
+    if (!visit && !reg && !activePatientRef) return null;
+
+    const visitVitals = visit ? getVitalsForVisit(facilityId, visit) : undefined;
+    const latestPatientVital = refPid ? listNursingVitals(facilityId, refPid)[0] : undefined;
+    const vit = visitVitals || latestPatientVital;
+
+    const bp =
+      visit?.vitalsBp ||
+      (vit?.bpSystolic && vit?.bpDiastolic ? `${vit.bpSystolic}/${vit.bpDiastolic}` : undefined) ||
+      reg?.lastVitals?.bp;
+    const hr = visit?.vitalsPulse ?? vit?.pulse ?? reg?.lastVitals?.pulse;
+    const temp = visit?.vitalsTemp ?? vit?.tempC ?? reg?.lastVitals?.temp;
+    const spo2 = visit?.vitalsSpo2 ?? vit?.spo2 ?? reg?.lastVitals?.spo2;
+    const rr = vit?.respRate;
+    const weight = visit?.vitalsWeight ?? vit?.weightKg;
+
+    const vitals: ActiveConsultPatient['vitals'] = {};
+    if (bp) vitals.bp = bp;
+    if (hr !== undefined) vitals.hr = hr;
+    if (temp !== undefined) vitals.temp = temp;
+    if (spo2 !== undefined) vitals.spo2 = spo2;
+    if (rr !== undefined) vitals.rr = rr;
+    if (weight !== undefined) vitals.weight = weight;
+
+    const birthYear = reg?.dob ? new Date(reg.dob).getFullYear() : 0;
+    const age = birthYear && Number.isFinite(birthYear) ? Math.max(0, new Date().getFullYear() - birthYear) : undefined;
+
+    return {
+      patientId: reg?.id || visit?.patientId || activePatientRef?.patientId || '',
+      hospitalNumber: reg?.hospitalNumber || visit?.hospitalNumber || activePatientRef?.hospitalNumber || '',
+      name:
+        visit?.patientName ||
+        [reg?.firstName, reg?.middleName, reg?.lastName].filter(Boolean).join(' ') ||
+        activePatientRef?.name ||
+        'Patient',
+      age,
+      gender: reg?.sex || reg?.gender,
+      department: visit?.department || 'General OPD',
+      diagnosis:
+        reg?.chronicConditions && reg.chronicConditions.length > 0
+          ? reg.chronicConditions.join(', ')
+          : visit?.reason || 'OPD Consultation',
+      allergies: reg?.allergies || [],
+      queueNumber: visit?.queueNumber,
+      triageUrgency: visit?.triageUrgency,
+      vitalsSummary: visit?.vitalsSummary,
+      vitals,
+      reason: visit?.presentingComplaints || visit?.reason,
+      visit,
+      regPatient: reg,
+    };
+  }, [activeVisitId, activePatientRef, queueVisits, facilityPatients, facilityId, tick]);
+
+  const patientNotes = useMemo(() => {
+    void tick;
+    if (!activeConsult) return [];
+    const byId = listNotes(facilityId, activeConsult.patientId);
+    const byHn =
+      activeConsult.hospitalNumber && activeConsult.hospitalNumber !== activeConsult.patientId
+        ? listNotes(facilityId, activeConsult.hospitalNumber)
+        : [];
+    return [...byId, ...byHn.filter((n) => !byId.some((x) => x.id === n.id))];
+  }, [facilityId, activeConsult?.patientId, activeConsult?.hospitalNumber, tick]);
 
   const soapDraftValue = useMemo(
     () => ({
-      patientId: patient?.id || '',
-      patientName: patient?.name || '',
+      patientId: activeConsult?.patientId || '',
+      hospitalNumber: activeConsult?.hospitalNumber || '',
+      patientName: activeConsult?.name || '',
+      visitId: activeVisitId || '',
       chiefComplaint,
       hpi,
       pmh,
@@ -717,13 +1010,13 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
       plan,
       soapTab,
     }),
-    [patient?.id, patient?.name, chiefComplaint, hpi, pmh, examination, assessment, plan, soapTab],
+    [activeConsult?.patientId, activeConsult?.hospitalNumber, activeConsult?.name, activeVisitId, chiefComplaint, hpi, pmh, examination, assessment, plan, soapTab],
   );
 
   const soapDraft = useFormDraft({
     facilityId,
     formType: 'doctor_soap_consult',
-    draftId: patient?.id || session?.badgeId || 'active',
+    draftId: activeConsult?.patientId || session?.badgeId || 'active',
     staffBadge: session?.badgeId || session?.email || 'doctor',
     data: soapDraftValue,
     isDirty: (d) =>
@@ -744,25 +1037,245 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
       if (saved.assessment) setAssessment(saved.assessment);
       if (saved.plan) setPlan(saved.plan);
       if (saved.soapTab) setSoapTab(saved.soapTab);
-      if (saved.patientId && !patient) {
-        const found = PATIENTS.find((p) => p.id === saved.patientId);
-        if (found) setPatient(found);
+      if (saved.visitId) setActiveVisitId(saved.visitId);
+      if (saved.patientId) {
+        setActivePatientRef({
+          patientId: saved.patientId,
+          hospitalNumber: saved.hospitalNumber || saved.patientId,
+          name: saved.patientName || 'Patient',
+        });
       }
       setStep('consult');
     },
   });
 
-  if (step === 'select') {
+  const resetSoapFields = () => {
+    setChiefComplaint('');
+    setHpi('');
+    setPmh('');
+    setExamination('');
+    setAssessment('');
+    setPlan('');
+    setSoapTab('S');
+  };
+
+  const persistSoapNote = (completeAfter: boolean) => {
+    if (!activeConsult) {
+      setConsultNotice({ tone: 'warn', text: 'Select a patient from the queue first.' });
+      return;
+    }
+    const hasContent = Boolean(
+      chiefComplaint.trim() || hpi.trim() || pmh.trim() || examination.trim() || assessment.trim() || plan.trim()
+    );
+    if (!hasContent && !completeAfter) {
+      setConsultNotice({ tone: 'warn', text: 'Enter clinical findings, assessment, or management plan before signing.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (hasContent) {
+      const vitalsText = Object.entries(activeConsult.vitals)
+        .filter(([, val]) => val !== undefined && val !== '')
+        .map(([k, val]) => `${k.toUpperCase()}: ${val}`)
+        .join(' · ');
+      const bodyParts = [
+        chiefComplaint.trim() ? `Chief Complaint: ${chiefComplaint.trim()}` : '',
+        hpi.trim() ? `S (HPI): ${hpi.trim()}` : '',
+        pmh.trim() ? `PMH / Surgical: ${pmh.trim()}` : '',
+        vitalsText ? `Vitals: ${vitalsText}` : '',
+        examination.trim() ? `O (Examination): ${examination.trim()}` : '',
+        assessment.trim() ? `A (Assessment / Diagnosis): ${assessment.trim()}` : '',
+        plan.trim() ? `P (Management Plan): ${plan.trim()}` : '',
+      ].filter(Boolean);
+
+      const note: ClinicalNote = {
+        id: `SOAP-${Date.now().toString(36).toUpperCase()}`,
+        facilityId,
+        patientId: activeConsult.patientId,
+        patientName: activeConsult.name,
+        type: 'soap',
+        title: `SOAP Consultation · ${assessment.trim().slice(0, 60) || chiefComplaint.trim().slice(0, 60) || activeConsult.department}`,
+        body: bodyParts.join('\n\n'),
+        author: doctorName,
+        authorBadge: session?.badgeId,
+        createdAt: now,
+        signed: true,
+        signedAt: now,
+      };
+      upsertNote(note);
+      try {
+        appendAudit({
+          facilityId,
+          actor: doctorName,
+          actorBadge: session?.badgeId,
+          category: 'clinical',
+          action: completeAfter ? 'CONSULT_SIGNED_COMPLETED' : 'SOAP_NOTE_SIGNED',
+          entity: 'patient',
+          entityId: activeConsult.patientId,
+          detail: `${activeConsult.name} (${activeConsult.hospitalNumber}) · ${note.title}`,
+        });
+      } catch {
+        /* ignore */
+      }
+      void soapDraft.clearCurrentDraft();
+      emitLiveAction(`SOAP note signed · ${activeConsult.name}`, { module: 'doctor-portal' });
+    }
+
+    if (completeAfter && activeConsult.visit) {
+      const v = activeConsult.visit;
+      updateVisitStatus(v.id, 'completed');
+      emitLiveAction(`Consultation completed · ${v.patientName}`, { module: 'doctor-portal' });
+      try {
+        pushNotification({
+          facilityId,
+          level: 'info',
+          title: 'Consultation completed',
+          body: `${v.patientName} (${v.hospitalNumber}) · completed by ${doctorName}`,
+          module: 'reception',
+        });
+      } catch {
+        /* ignore */
+      }
+      broadcastOpdStage('medcore_reception', {
+        facilityId,
+        patientId: v.patientId,
+        visitId: v.id,
+        stage: 'completed',
+        patientName: v.patientName,
+        queueNumber: v.queueNumber,
+      });
+      broadcastOpdStage('medcore_triage', {
+        facilityId,
+        patientId: v.patientId,
+        stage: 'completed',
+      });
+      try {
+        sessionStorage.removeItem('medcore_active_consult_visit_id');
+      } catch {
+        /* ignore */
+      }
+      resetSoapFields();
+      setActiveVisitId(null);
+      setActivePatientRef(null);
+      setStep('select');
+      setConsultNotice({
+        tone: 'ok',
+        text: `Consultation signed & completed for ${v.patientName} (#${v.queueNumber}). Select the next waiting patient below.`,
+      });
+      bump();
+      return;
+    }
+
+    setConsultNotice({
+      tone: 'ok',
+      text: `SOAP Consultation Note signed & saved to EMR for ${activeConsult.name}.`,
+    });
+    bump();
+  };
+
+  const callQueuePatient = (v: ReceptionVisit) => {
+    updateVisitStatus(v.id, 'called');
+    emitLiveAction(`Called ${v.patientName} · ${v.queueNumber}`, { module: 'doctor-portal' });
+    try {
+      pushNotification({
+        facilityId,
+        level: 'info',
+        title: 'Patient called by Doctor',
+        body: `${v.patientName} · ${v.queueNumber} · ${v.department}`,
+        module: 'reception',
+      });
+    } catch {
+      /* ignore */
+    }
+    broadcastOpdStage('medcore_reception', {
+      facilityId,
+      patientId: v.patientId,
+      visitId: v.id,
+      stage: 'called',
+      patientName: v.patientName,
+      queueNumber: v.queueNumber,
+    });
+    setConsultNotice({ tone: 'info', text: `Called ${v.patientName} (Ticket #${v.queueNumber}) to consultation room.` });
+    bump();
+  };
+
+  const waitMinsLocal = (iso?: string) =>
+    iso ? Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)) : 0;
+
+  const cardBg = isDark ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF';
+  const cardBorder = isDark ? 'rgba(148, 163, 184, 0.18)' : '#E2E8F0';
+  const primaryText = isDark ? '#F8FAFC' : '#0A2540';
+  const mutedText = isDark ? '#94A3B8' : '#64748B';
+  const subtleBg = isDark ? 'rgba(30, 41, 59, 0.7)' : '#F8FAFC';
+
+  if (step === 'select' || !activeConsult) {
     return (
-      <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 14, padding: '20px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
-        <h2 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 800, color: '#0A2540' }}>Start Consultation</h2>
-        <p style={{ margin: '0 0 16px', color: '#64748B', fontSize: '0.8rem' }}>Select a patient from the queue to begin a SOAP consultation session.</p>
+      <div
+        data-testid="doctor-consult-queue"
+        style={{
+          background: cardBg,
+          border: `1px solid ${cardBorder}`,
+          borderRadius: 16,
+          padding: 20,
+          boxShadow: isDark ? '0 10px 30px rgba(0,0,0,0.3)' : '0 2px 8px rgba(15, 23, 42, 0.04)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 16,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 style={{ margin: '0 0 4px', fontSize: '1.1rem', fontWeight: 800, color: primaryText }}>
+              Clinic Consultation Queue
+            </h2>
+            <p style={{ margin: 0, color: mutedText, fontSize: '0.8rem' }}>
+              Pick a triaged or waiting patient from your live queue to start or resume a SOAP consultation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={syncClinicFromCloud}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '8px 14px',
+              borderRadius: 10,
+              border: `1px solid ${cardBorder}`,
+              background: subtleBg,
+              color: primaryText,
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              cursor: 'pointer',
+            }}
+          >
+            <RefreshCw size={14} className={syncingQueue ? 'animate-spin' : undefined} />
+            {syncingQueue ? 'Syncing…' : `Refresh Queue (${queueVisits.length})`}
+          </button>
+        </div>
+
+        {consultNotice && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: 12,
+              background: consultNotice.tone === 'ok' ? '#ECFDF5' : consultNotice.tone === 'warn' ? '#FFFBEB' : '#EFF6FF',
+              border: `1px solid ${consultNotice.tone === 'ok' ? '#A7F3D0' : consultNotice.tone === 'warn' ? '#FDE68A' : '#BFDBFE'}`,
+              color: consultNotice.tone === 'ok' ? '#065F46' : consultNotice.tone === 'warn' ? '#92400E' : '#1D4ED8',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+            }}
+          >
+            {consultNotice.text}
+          </div>
+        )}
+
         {soapDraft.restorableDraft && (
-          <div style={{ marginBottom: 14, padding: '12px 16px', borderRadius: 12, background: '#FFFBEB', border: '1px solid #FDE68A', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ padding: '12px 16px', borderRadius: 12, background: '#FFFBEB', border: '1px solid #FDE68A', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div>
               <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#92400E' }}>⚡ Unsaved SOAP Consultation Draft Found (Power-Outage Recovery)</div>
               <div style={{ fontSize: '0.74rem', color: '#B45309', marginTop: 2 }}>
-                Auto-saved to Cloud & On-Prem Vault {soapDraft.restorableDraft.updatedAt ? `at ${new Date(soapDraft.restorableDraft.updatedAt).toLocaleTimeString()}` : 'recently'}.
+                Auto-saved to Cloud &amp; On-Prem Vault {soapDraft.restorableDraft.updatedAt ? `at ${new Date(soapDraft.restorableDraft.updatedAt).toLocaleTimeString()}` : 'recently'}.
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -771,27 +1284,254 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
             </div>
           </div>
         )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {APPOINTMENTS.filter(a => a.status === 'waiting' || a.status === 'scheduled').map(a => (
-            <div key={a.id} style={{
-              display: 'flex', alignItems: 'center', gap: 14,
-              background: a.status === 'waiting' ? '#FFFBEB' : '#F8FAFC',
-              border: `1px solid ${a.status === 'waiting' ? '#FDE68A' : '#E2E8F0'}`,
-              borderRadius: 12, padding: '13px 17px',
-            }}>
-              <div style={{ width: 38, height: 38, borderRadius: 11, background: a.status === 'waiting' ? '#FEF3C7' : '#E0F2FE', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, color: a.status === 'waiting' ? '#D97706' : '#0284C7', fontSize: '0.85rem' }}>
-                {a.patientName.split(' ').map(n => n[0]).join('')}
-              </div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 700, color: '#0A2540', fontSize: '0.86rem' }}>{a.patientName}</div>
-                <div style={{ fontSize: '0.73rem', color: '#64748B' }}>{a.patientId} • {a.type} • {a.time}</div>
-              </div>
-              {a.status === 'waiting' && <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#D97706', background: '#FEF3C7', border: '1px solid #FDE68A', padding: '2px 9px', borderRadius: 999 }}>⏳ Waiting</span>}
-              <button type="button" onClick={() => { setPatient(PATIENTS.find(p => p.id === a.patientId) || null); try { markPatientWithProvider(session?.hospitalId || 'IGH-EKT', a.patientId || patient?.id || '', session?.name); } catch { } setStep('consult'); }} style={{ background: 'linear-gradient(135deg,#0284C7,#0369A1)', border: 'none', color: '#fff', padding: '8px 17px', borderRadius: 9, fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
-                Begin →
-              </button>
+
+        {/* Active Consultations (with_provider) */}
+        {inConsultVisits.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#7C3AED' }}>
+              Currently In Consultation ({inConsultVisits.length})
             </div>
-          ))}
+            {inConsultVisits.map((v) => (
+              <div
+                key={v.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                  background: isDark ? 'rgba(124, 58, 237, 0.14)' : 'linear-gradient(135deg, #F5F3FF 0%, #EDE9FE 100%)',
+                  border: '1.5px solid #C4B5FD',
+                  borderRadius: 14,
+                  padding: '14px 16px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ width: 40, height: 40, borderRadius: 11, background: '#7C3AED', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800 }}>
+                    <Stethoscope size={19} />
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: 800, color: primaryText, fontSize: '0.92rem' }}>
+                      {v.patientName}{' '}
+                      <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#7C3AED' }}>#{v.queueNumber}</span>
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: mutedText, marginTop: 2 }}>
+                      {v.hospitalNumber} · {v.department} · {v.vitalsSummary || 'Vitals logged'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openVisitInConsult(v, false)}
+                  style={{
+                    background: 'linear-gradient(135deg,#7C3AED,#2563EB)',
+                    border: 'none',
+                    color: '#fff',
+                    padding: '9px 18px',
+                    borderRadius: 10,
+                    fontWeight: 800,
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Resume Consultation →
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Waiting / Called Queue */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: mutedText }}>
+            Waiting Clinic Queue ({waitingVisits.length})
+          </div>
+          {waitingVisits.length === 0 ? (
+            <div
+              style={{
+                padding: '28px 20px',
+                borderRadius: 14,
+                border: `1.5px dashed ${cardBorder}`,
+                background: subtleBg,
+                textAlign: 'center',
+                color: mutedText,
+              }}
+            >
+              <Stethoscope size={28} style={{ opacity: 0.45, marginBottom: 8 }} />
+              <div style={{ fontWeight: 700, color: primaryText, fontSize: '0.88rem' }}>
+                No patients currently waiting in your queue
+              </div>
+              <div style={{ fontSize: '0.76rem', marginTop: 4 }}>
+                Patients checked in at Reception or triaged by Nursing appear here automatically. You can also select any registered patient below.
+              </div>
+            </div>
+          ) : (
+            waitingVisits.map((v) => {
+              const urg = v.triageUrgency || 'routine';
+              const isCrit = urg === 'critical';
+              const isUrg = urg === 'urgent';
+              return (
+                <div
+                  key={v.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 12,
+                    background: isCrit
+                      ? isDark ? 'rgba(220, 38, 38, 0.14)' : '#FEF2F2'
+                      : isUrg
+                        ? isDark ? 'rgba(217, 119, 6, 0.14)' : '#FFFBEB'
+                        : subtleBg,
+                    border: `1px solid ${isCrit ? '#FCA5A5' : isUrg ? '#FDE68A' : cardBorder}`,
+                    borderRadius: 14,
+                    padding: '14px 16px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 220, flex: 1 }}>
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 11,
+                        background: isCrit ? '#FEE2E2' : isUrg ? '#FEF3C7' : '#DBEAFE',
+                        color: isCrit ? '#DC2626' : isUrg ? '#B45309' : '#1D4ED8',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontWeight: 800,
+                        fontSize: '0.82rem',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {(v.patientName || 'P')
+                        .split(' ')
+                        .map((n) => n[0])
+                        .slice(0, 2)
+                        .join('')
+                        .toUpperCase()}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 800, color: primaryText, fontSize: '0.9rem' }}>{v.patientName}</span>
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: mutedText }}>#{v.queueNumber}</span>
+                        <span
+                          style={{
+                            fontSize: '0.66rem',
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            background: isCrit ? '#FEE2E2' : isUrg ? '#FEF3C7' : '#ECFDF5',
+                            color: isCrit ? '#B91C1C' : isUrg ? '#B45309' : '#047857',
+                          }}
+                        >
+                          {urg}
+                        </span>
+                        {v.status === 'called' && (
+                          <span style={{ fontSize: '0.66rem', fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: '#DCFCE7', color: '#047857' }}>
+                            Called
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: mutedText, marginTop: 3 }}>
+                        {v.hospitalNumber} · {v.department} · Waiting {waitMinsLocal(v.checkedInAt)}m
+                        {v.vitalsSummary ? ` · ${v.vitalsSummary}` : v.vitalsBp ? ` · BP ${v.vitalsBp}` : ' · Awaiting vitals'}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {v.status === 'waiting' && (
+                      <button
+                        type="button"
+                        onClick={() => callQueuePatient(v)}
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 9,
+                          border: '1px solid #0284C7',
+                          background: isDark ? 'rgba(2, 132, 199, 0.15)' : '#FFFFFF',
+                          color: isDark ? '#7DD3FC' : '#0284C7',
+                          fontWeight: 700,
+                          fontSize: '0.76rem',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        <Phone size={13} /> Call
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openVisitInConsult(v, true)}
+                      style={{
+                        background: 'linear-gradient(135deg,#0284C7,#0D9488)',
+                        border: 'none',
+                        color: '#fff',
+                        padding: '9px 17px',
+                        borderRadius: 10,
+                        fontWeight: 800,
+                        fontSize: '0.8rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <Stethoscope size={14} /> Start Consultation →
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Direct Registered Patient Picker (Walk-in / Follow-up) */}
+        <div
+          style={{
+            borderTop: `1px solid ${cardBorder}`,
+            paddingTop: 14,
+            display: 'flex',
+            alignItems: 'flex-end',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 240 }}>
+            <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: mutedText, marginBottom: 6 }}>
+              Or Consult Any Registered Patient
+            </div>
+            <SearchablePatientSelect
+              facilityId={facilityId}
+              value={walkinPatientId}
+              onChange={(pt) => setWalkinPatientId(pt?.id || '')}
+              dark={isDark}
+              placeholder="Search registered patient by name, hospital number, or phone…"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={!walkinPatientId}
+            onClick={() => {
+              const hit = facilityPatients.find((p) => p.id === walkinPatientId);
+              if (hit) openFacilityPatientInConsult(hit);
+            }}
+            style={{
+              padding: '10px 16px',
+              borderRadius: 10,
+              border: 'none',
+              background: walkinPatientId ? 'linear-gradient(135deg,#0284C7,#0369A1)' : '#CBD5E1',
+              color: '#fff',
+              fontWeight: 700,
+              fontSize: '0.8rem',
+              cursor: walkinPatientId ? 'pointer' : 'not-allowed',
+            }}
+          >
+            Open Consultation →
+          </button>
         </div>
       </div>
     );
@@ -806,105 +1546,185 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
 
   const ta = (label: string, val: string, set: (v: string) => void, rows = 5) => (
     <div>
-      <label style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 700, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>{label}</label>
+      <label style={{ fontSize: '0.7rem', color: mutedText, fontWeight: 700, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>{label}</label>
       <textarea value={val} onChange={e => set(e.target.value)} rows={rows} placeholder={`Enter ${label.toLowerCase()}…`}
-        style={{ width: '100%', boxSizing: 'border-box', padding: '11px 12px', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 10, color: '#0A2540', fontSize: '0.83rem', outline: 'none', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6 }} />
+        style={{ width: '100%', boxSizing: 'border-box', padding: '11px 12px', background: isDark ? 'rgba(15, 23, 42, 0.9)' : '#FFFFFF', border: `1px solid ${cardBorder}`, borderRadius: 10, color: primaryText, fontSize: '0.83rem', outline: 'none', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6 }} />
     </div>
   );
 
-  const hasVitals = Boolean(patient?.vitals && Object.keys(patient.vitals).length > 0);
+  const hasVitals = Object.keys(activeConsult.vitals).length > 0;
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 290px', gap: 16 }}>
-      <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 14, padding: '20px', display: 'flex', flexDirection: 'column', gap: 15, boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
-        {adminSettings.requireVitalsBeforeConsult && !hasVitals && (
-          <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span>🩺 Clinical Governance Policy: Triage vitals are required before finalizing OPD consultation notes. Please ensure nursing triage vitals are recorded.</span>
-            <span style={{ background: '#FEF3C7', padding: '2px 8px', borderRadius: 999, fontSize: '0.68rem' }}>Triage Gate Active</span>
-          </div>
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0A2540' }}>SOAP Consultation Note</h2>
-            <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: 2 }}>{patient?.name || 'Active Patient'} • {patient?.id || ''} • {new Date().toLocaleDateString('en-GB')}</div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            {(soapDraft.status === 'saving' || soapDraft.lastSavedAt) && (
-              <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#059669', background: '#ECFDF5', border: '1px solid #A7F3D0', padding: '4px 9px', borderRadius: 999 }}>
-                {soapDraft.status === 'saving' ? 'Saving draft…' : `☁️ Cloud Draft Saved ${new Date(soapDraft.lastSavedAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
-              </span>
-            )}
-            <button type="button" onClick={() => setStep('select')} style={{ background: '#F8FAFC', border: '1px solid #CBD5E1', color: '#475569', padding: '7px 13px', borderRadius: 8, cursor: 'pointer', fontSize: '0.76rem', fontWeight: 600 }}>← Back</button>
-            <button type="button" onClick={() => { void soapDraft.clearCurrentDraft(); liveAlert('SOAP Consultation Note signed and committed to Cloud & On-Prem EMR.'); }} style={{ background: 'linear-gradient(135deg,#0284C7,#0369A1)', border: 'none', color: '#fff', padding: '7px 15px', borderRadius: 8, fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Save size={13} /> Save & Sign
-            </button>
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 5, background: '#F8FAFC', padding: 4, borderRadius: 10, border: '1px solid #E2E8F0' }}>
-          {tabs.map(t => (
-            <button key={t.key} type="button" onClick={() => setSoapTab(t.key)} style={{
-              flex: 1, padding: '8px', borderRadius: 7, fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', border: 'none',
-              background: soapTab === t.key ? '#FFFFFF' : 'transparent',
-              boxShadow: soapTab === t.key ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
-              color: soapTab === t.key ? t.color : '#64748B', transition: 'all 0.15s',
-            }}>{t.label}</button>
-          ))}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {soapTab === 'S' && <>{ta('Chief Complaint', chiefComplaint, setChiefComplaint, 2)}{ta('History of Presenting Illness (HPI)', hpi, setHpi, 6)}{ta('Past Medical / Surgical History', pmh, setPmh, 4)}</>}
-          {soapTab === 'O' && (<>
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 300px', gap: 16 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ background: cardBg, border: `1px solid ${cardBorder}`, borderRadius: 16, padding: '20px', display: 'flex', flexDirection: 'column', gap: 15, boxShadow: isDark ? '0 10px 30px rgba(0,0,0,0.3)' : '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
+          {adminSettings.requireVitalsBeforeConsult && !hasVitals && (
+            <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>🩺 Clinical Governance Policy: Triage vitals are required before finalizing OPD consultation notes. Please ensure nursing triage vitals are recorded.</span>
+              <span style={{ background: '#FEF3C7', padding: '2px 8px', borderRadius: 999, fontSize: '0.68rem' }}>Triage Gate Active</span>
+            </div>
+          )}
+
+          {consultNotice && (
+            <div
+              style={{
+                padding: '10px 14px',
+                borderRadius: 10,
+                background: consultNotice.tone === 'ok' ? '#ECFDF5' : consultNotice.tone === 'warn' ? '#FFFBEB' : '#EFF6FF',
+                border: `1px solid ${consultNotice.tone === 'ok' ? '#A7F3D0' : consultNotice.tone === 'warn' ? '#FDE68A' : '#BFDBFE'}`,
+                color: consultNotice.tone === 'ok' ? '#065F46' : consultNotice.tone === 'warn' ? '#92400E' : '#1D4ED8',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+              }}
+            >
+              {consultNotice.text}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
             <div>
-              <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 700, textTransform: 'uppercase', marginBottom: 8 }}>Current Vitals</div>
-              <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
-                {patient && Object.entries((patient.vitals || {})).map(([k, v]) => <VitalChip key={k} label={k.toUpperCase()} value={v} />)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: primaryText }}>
+                  SOAP Consultation — {activeConsult.name}
+                </h2>
+                {activeConsult.queueNumber && (
+                  <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 9px', borderRadius: 999, background: '#EDE9FE', color: '#6D28D9' }}>
+                    Queue #{activeConsult.queueNumber}
+                  </span>
+                )}
+                {activeConsult.triageUrgency && (
+                  <span style={{
+                    fontSize: '0.68rem', fontWeight: 800, padding: '2px 8px', borderRadius: 999, textTransform: 'uppercase',
+                    background: activeConsult.triageUrgency === 'critical' ? '#FEE2E2' : activeConsult.triageUrgency === 'urgent' ? '#FEF3C7' : '#ECFDF5',
+                    color: activeConsult.triageUrgency === 'critical' ? '#B91C1C' : activeConsult.triageUrgency === 'urgent' ? '#B45309' : '#047857',
+                  }}>
+                    {activeConsult.triageUrgency}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: '0.76rem', color: mutedText, marginTop: 3 }}>
+                {activeConsult.hospitalNumber}
+                {activeConsult.age !== undefined ? ` · ${activeConsult.age}y` : ''}
+                {activeConsult.gender ? ` ${activeConsult.gender}` : ''}
+                {` · ${activeConsult.department} · ${new Date().toLocaleDateString('en-GB')}`}
               </div>
             </div>
-            {ta('Physical Examination Findings', examination, setExamination, 8)}
-          </>)}
-          {soapTab === 'A' && ta('Assessment / Differential Diagnosis', assessment, setAssessment, 10)}
-          {soapTab === 'P' && ta('Management Plan (Investigations, Treatment, Follow-up)', plan, setPlan, 10)}
-        </div>
-      </div>
-      <AmbientSoapPanel
-        facilityId={session?.hospitalId || 'IGH-EKT'}
-        patientId={patient?.id}
-        patientName={patient?.name}
-        hospitalNumber={patient?.id}
-        patientVitals={patient?.vitals as Record<string, string | number> | undefined}
-        doctorName={session?.name}
-        doctorBadge={session?.badgeId}
-        onSoapReady={(soap) => {
-          if (soap.subjective) setHpi(soap.subjective);
-          if (soap.objective) setExamination(soap.objective);
-          if (soap.assessment) setAssessment(soap.assessment);
-          if (soap.plan) setPlan(soap.plan);
-          if (soap.subjective && !chiefComplaint) setChiefComplaint(soap.subjective.slice(0, 120));
-        }}
-      />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              {(soapDraft.status === 'saving' || soapDraft.lastSavedAt) && (
+                <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#059669', background: '#ECFDF5', border: '1px solid #A7F3D0', padding: '4px 9px', borderRadius: 999 }}>
+                  {soapDraft.status === 'saving' ? 'Saving draft…' : `☁️ Draft ${new Date(soapDraft.lastSavedAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setStep('select')}
+                style={{ background: subtleBg, border: `1px solid ${cardBorder}`, color: mutedText, padding: '7px 13px', borderRadius: 8, cursor: 'pointer', fontSize: '0.76rem', fontWeight: 700 }}
+              >
+                ← Queue ({queueVisits.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => persistSoapNote(false)}
+                style={{ background: 'linear-gradient(135deg,#0284C7,#0369A1)', border: 'none', color: '#fff', padding: '7px 14px', borderRadius: 8, fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5 }}
+              >
+                <Save size={13} /> Save &amp; Sign Note
+              </button>
+              {activeConsult.visit && (
+                <button
+                  type="button"
+                  onClick={() => persistSoapNote(true)}
+                  style={{ background: 'linear-gradient(135deg,#16A34A,#0D9488)', border: 'none', color: '#fff', padding: '7px 15px', borderRadius: 8, fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, boxShadow: '0 4px 12px rgba(13, 148, 136, 0.25)' }}
+                >
+                  <CheckCircle2 size={14} /> Sign &amp; Complete Visit
+                </button>
+              )}
+            </div>
+          </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-        {patient && (
-          <PatientClinicalBriefCard
-            facilityId={facilityId}
-            patientId={patient.id}
-            patientName={patient.name}
-            diagnosis={assessment.trim() || chiefComplaint.trim() || patient.diagnosis}
-            vitals={patient.vitals as Record<string, string | number> | undefined}
-          />
-        )}
-        {patient && (
-          <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 14, padding: '15px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
-            <div style={{ fontWeight: 700, color: '#0A2540', fontSize: '0.86rem', marginBottom: 10 }}>Patient Summary</div>
-            {[{ l: 'Name', v: patient.name }, { l: 'MRN', v: patient.id }, { l: 'Diagnosis', v: patient.diagnosis }, { l: 'Ward', v: patient.ward }].map(x => (
-              <div key={x.l} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid #F1F5F9', fontSize: '0.78rem' }}>
-                <span style={{ color: '#64748B' }}>{x.l}</span>
-                <span style={{ color: '#0F172A', fontWeight: 600, textAlign: 'right', maxWidth: 160 }}>{x.v}</span>
-              </div>
+          {hasVitals && (
+            <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', padding: '10px 12px', borderRadius: 12, background: subtleBg, border: `1px solid ${cardBorder}` }}>
+              {activeConsult.vitals.bp && <VitalChip label="BP" value={activeConsult.vitals.bp} warn={parseInt(activeConsult.vitals.bp, 10) >= 140} />}
+              {activeConsult.vitals.hr !== undefined && <VitalChip label="HR" value={activeConsult.vitals.hr} unit="/m" warn={activeConsult.vitals.hr > 100 || activeConsult.vitals.hr < 55} />}
+              {activeConsult.vitals.temp !== undefined && <VitalChip label="Temp" value={activeConsult.vitals.temp} unit="°C" warn={activeConsult.vitals.temp >= 38} />}
+              {activeConsult.vitals.spo2 !== undefined && <VitalChip label="SpO₂" value={activeConsult.vitals.spo2} unit="%" warn={activeConsult.vitals.spo2 < 94} />}
+              {activeConsult.vitals.rr !== undefined && <VitalChip label="RR" value={activeConsult.vitals.rr} unit="/m" />}
+              {activeConsult.vitals.weight !== undefined && <VitalChip label="Wt" value={activeConsult.vitals.weight} unit="kg" />}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 5, background: subtleBg, padding: 4, borderRadius: 10, border: `1px solid ${cardBorder}` }}>
+            {tabs.map(t => (
+              <button key={t.key} type="button" onClick={() => setSoapTab(t.key)} style={{
+                flex: 1, padding: '8px', borderRadius: 7, fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', border: 'none',
+                background: soapTab === t.key ? (isDark ? '#0F172A' : '#FFFFFF') : 'transparent',
+                boxShadow: soapTab === t.key ? '0 1px 3px rgba(15,23,42,0.12)' : 'none',
+                color: soapTab === t.key ? t.color : mutedText, transition: 'all 0.15s',
+              }}>{t.label}</button>
             ))}
           </div>
-        )}
-        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 14, padding: '15px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
-          <div style={{ fontWeight: 700, color: '#0A2540', fontSize: '0.86rem', marginBottom: 10 }}>Clinical Shortcuts</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {soapTab === 'S' && <>{ta('Chief Complaint', chiefComplaint, setChiefComplaint, 2)}{ta('History of Presenting Illness (HPI)', hpi, setHpi, 6)}{ta('Past Medical / Surgical History', pmh, setPmh, 4)}</>}
+            {soapTab === 'O' && (<>
+              <div>
+                <div style={{ fontSize: '0.7rem', color: mutedText, fontWeight: 700, textTransform: 'uppercase', marginBottom: 8 }}>Recorded Triage Vitals</div>
+                <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+                  {hasVitals ? (
+                    Object.entries(activeConsult.vitals).map(([k, v]) => <VitalChip key={k} label={k.toUpperCase()} value={v ?? '—'} />)
+                  ) : (
+                    <span style={{ fontSize: '0.76rem', color: mutedText }}>No nursing triage vitals recorded yet for this visit.</span>
+                  )}
+                </div>
+              </div>
+              {ta('Physical Examination Findings', examination, setExamination, 8)}
+            </>)}
+            {soapTab === 'A' && ta('Assessment / Differential Diagnosis', assessment, setAssessment, 10)}
+            {soapTab === 'P' && ta('Management Plan (Investigations, Treatment, Follow-up)', plan, setPlan, 10)}
+          </div>
+        </div>
+
+        <AmbientSoapPanel
+          facilityId={facilityId}
+          patientId={activeConsult.patientId}
+          patientName={activeConsult.name}
+          hospitalNumber={activeConsult.hospitalNumber}
+          patientVitals={activeConsult.vitals as Record<string, string | number>}
+          doctorName={doctorName}
+          doctorBadge={session?.badgeId}
+          onSoapReady={(soap) => {
+            if (soap.subjective) setHpi(soap.subjective);
+            if (soap.objective) setExamination(soap.objective);
+            if (soap.assessment) setAssessment(soap.assessment);
+            if (soap.plan) setPlan(soap.plan);
+            if (soap.subjective && !chiefComplaint) setChiefComplaint(soap.subjective.slice(0, 120));
+          }}
+        />
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+        <PatientClinicalBriefCard
+          facilityId={facilityId}
+          patientId={activeConsult.patientId}
+          patientName={activeConsult.name}
+          diagnosis={assessment.trim() || chiefComplaint.trim() || activeConsult.diagnosis}
+          vitals={activeConsult.vitals as Record<string, string | number>}
+        />
+        <div style={{ background: cardBg, border: `1px solid ${cardBorder}`, borderRadius: 14, padding: '15px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
+          <div style={{ fontWeight: 700, color: primaryText, fontSize: '0.86rem', marginBottom: 10 }}>Patient Summary</div>
+          {[
+            { l: 'Name', v: activeConsult.name },
+            { l: 'MRN', v: activeConsult.hospitalNumber },
+            { l: 'Dept', v: activeConsult.department },
+            { l: 'Allergies', v: activeConsult.allergies.length ? activeConsult.allergies.join(', ') : 'NKDA' },
+          ].map(x => (
+            <div key={x.l} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: `1px solid ${cardBorder}`, fontSize: '0.78rem' }}>
+              <span style={{ color: mutedText }}>{x.l}</span>
+              <span style={{ color: primaryText, fontWeight: 600, textAlign: 'right', maxWidth: 170 }}>{x.v}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ background: cardBg, border: `1px solid ${cardBorder}`, borderRadius: 14, padding: '15px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
+          <div style={{ fontWeight: 700, color: primaryText, fontSize: '0.86rem', marginBottom: 10 }}>Clinical Shortcuts</div>
           {[
             { l: '+ Order Lab Test', c: '#D97706', fn: () => onQuickNav?.('lab-orders') },
             { l: '+ Order Radiology', c: '#DB2777', fn: () => onQuickNav?.('radiology-orders') },
@@ -913,18 +1733,42 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
             { l: '+ Request Admission', c: '#0284C7', fn: () => setShowAdmitModal(true) },
             { l: '📷 Scan Paper Lab / Referral', c: '#0F766E', fn: () => setShowVisionModal(true) },
           ].map(a => (
-            <button key={a.l} type="button" onClick={a.fn} style={{ width: '100%', marginBottom: 6, background: '#F8FAFC', border: '1px solid #E2E8F0', color: a.c, padding: '8px 11px', borderRadius: 7, fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', textAlign: 'left' }}>{a.l}</button>
+            <button key={a.l} type="button" onClick={a.fn} style={{ width: '100%', marginBottom: 6, background: subtleBg, border: `1px solid ${cardBorder}`, color: a.c, padding: '8px 11px', borderRadius: 7, fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', textAlign: 'left' }}>{a.l}</button>
           ))}
+        </div>
+
+        {/* Signed Consultation Notes History */}
+        <div style={{ background: cardBg, border: `1px solid ${cardBorder}`, borderRadius: 14, padding: '15px', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)' }}>
+          <div style={{ fontWeight: 700, color: primaryText, fontSize: '0.86rem', marginBottom: 8 }}>
+            Signed Notes ({patientNotes.length})
+          </div>
+          {patientNotes.length === 0 ? (
+            <div style={{ fontSize: '0.75rem', color: mutedText }}>No signed SOAP notes yet for this patient.</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 220, overflowY: 'auto' }}>
+              {patientNotes.slice(0, 5).map((n) => (
+                <div key={n.id} style={{ padding: '8px 10px', borderRadius: 9, background: subtleBg, border: `1px solid ${cardBorder}` }}>
+                  <div style={{ fontSize: '0.74rem', fontWeight: 700, color: primaryText }}>{n.title}</div>
+                  <div style={{ fontSize: '0.67rem', color: mutedText, marginTop: 2 }}>
+                    {n.author} · {new Date(n.signedAt || n.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: mutedText, marginTop: 4, whiteSpace: 'pre-line', maxHeight: 60, overflow: 'hidden' }}>
+                    {n.body}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
       <ClinicalVisionScannerModal
         open={showVisionModal}
         facilityId={facilityId}
-        patientId={patient?.id}
-        patientName={patient?.name}
-        hospitalNumber={patient?.id}
-        doctorName={session?.name}
+        patientId={activeConsult.patientId}
+        patientName={activeConsult.name}
+        hospitalNumber={activeConsult.hospitalNumber}
+        doctorName={doctorName}
         doctorBadge={session?.badgeId}
         onClose={() => setShowVisionModal(false)}
         onInsertToChart={(formattedSummary) => {
@@ -937,22 +1781,20 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
         <AdmitToBedModal
           facilityId={facilityId}
           facilityName={session?.facility}
-          doctorName={session?.name || 'Doctor'}
+          doctorName={doctorName}
           doctorBadge={session?.badgeId}
-          initialPatient={
-            patient
-              ? {
-                  id: patient.id,
-                  name: patient.name,
-                  hospitalNumber: patient.id,
-                  diagnosis: assessment.trim() || chiefComplaint.trim() || patient.diagnosis,
-                }
-              : undefined
-          }
+          initialPatient={{
+            id: activeConsult.patientId,
+            name: activeConsult.name,
+            hospitalNumber: activeConsult.hospitalNumber,
+            visitId: activeConsult.visit?.id,
+            diagnosis: assessment.trim() || chiefComplaint.trim() || activeConsult.diagnosis,
+          }}
           onClose={() => setShowAdmitModal(false)}
           onAdmitted={(bed) => {
             setShowAdmitModal(false);
-            emitLiveAction(`Admitted ${bed.patient || 'Patient'} to ${bed.bedNo} (${bed.ward})`, { module: 'beds' });
+            emitLiveAction(`Admitted ${bed.patient || activeConsult.name} to ${bed.bedNo} (${bed.ward})`, { module: 'beds' });
+            bump();
           }}
         />
       )}
@@ -1038,7 +1880,7 @@ const HOSPITAL_FORMULARY: { name: string; category: string; defaultDose: string;
 const PrescriptionsView: React.FC<{ session: UserSession }> = ({ session }) => {
   const facilityId = session.hospitalId || 'IGH-EKT';
   const [registry, setRegistry] = useState<FacilityPatient[]>(() => listPatients(facilityId));
-  const [patientId, setPatientId] = useState('');
+  const [patientId, setPatientId] = useState(() => getPatientContext()?.patientId || '');
   const [rxList, setRxList] = useState<ClinicalOrder[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [showSlip, setShowSlip] = useState(false);
@@ -1727,7 +2569,7 @@ const PrescriptionsView: React.FC<{ session: UserSession }> = ({ session }) => {
 const LabOrdersView: React.FC<{ session: UserSession }> = ({ session }) => {
   const facilityId = session.hospitalId || 'IGH-EKT';
   const [registry, setRegistry] = useState<FacilityPatient[]>(() => listPatients(facilityId));
-  const [patientId, setPatientId] = useState('');
+  const [patientId, setPatientId] = useState(() => getPatientContext()?.patientId || '');
   const [selected, setSelected] = useState<string[]>([]);
   const [priority, setPriority] = useState<'routine' | 'urgent' | 'stat'>('urgent');
   const [orders, setOrders] = useState<ClinicalOrder[]>([]);
@@ -1743,11 +2585,24 @@ const LabOrdersView: React.FC<{ session: UserSession }> = ({ session }) => {
 
   useEffect(() => {
     reload();
+    // Realtime: pull latest orders/results from Cloud now and every 8s while tab is visible
+    const pull = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void Promise.all([
+        refreshDoctorClinicFromCloud(facilityId).catch(() => {}),
+        hydratePatientsFromPostgres(facilityId).catch(() => 0),
+      ]).finally(reload);
+    };
+    pull();
+    const timer = setInterval(pull, 8000);
     const u1 = subscribeOrders(reload);
     const u2 = subscribePatients(reload);
+    window.addEventListener('medcore-facility-cloud', reload);
     return () => {
+      clearInterval(timer);
       u1();
       u2();
+      window.removeEventListener('medcore-facility-cloud', reload);
     };
   }, [facilityId]);
 
@@ -2081,7 +2936,7 @@ const RADIOLOGY_STUDIES = [
 const RadiologyOrdersView: React.FC<{ session: UserSession }> = ({ session }) => {
   const facilityId = session.hospitalId || 'IGH-EKT';
   const [registry, setRegistry] = useState<FacilityPatient[]>(() => listPatients(facilityId));
-  const [patientId, setPatientId] = useState('');
+  const [patientId, setPatientId] = useState(() => getPatientContext()?.patientId || '');
   const [study, setStudy] = useState(RADIOLOGY_STUDIES[0]);
   const [priority, setPriority] = useState<'routine' | 'urgent' | 'stat'>('routine');
   const [reportText, setReportText] = useState('');
@@ -2095,11 +2950,23 @@ const RadiologyOrdersView: React.FC<{ session: UserSession }> = ({ session }) =>
 
   useEffect(() => {
     reload();
+    const pull = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void Promise.all([
+        refreshDoctorClinicFromCloud(facilityId).catch(() => {}),
+        hydratePatientsFromPostgres(facilityId).catch(() => 0),
+      ]).finally(reload);
+    };
+    pull();
+    const timer = setInterval(pull, 8000);
     const u1 = subscribeOrders(reload);
     const u2 = subscribePatients(reload);
+    window.addEventListener('medcore-facility-cloud', reload);
     return () => {
+      clearInterval(timer);
       u1();
       u2();
+      window.removeEventListener('medcore-facility-cloud', reload);
     };
   }, [facilityId]);
 
@@ -2732,7 +3599,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
           <DoctorDeskHome
             session={session}
             onNavigate={(k) => {
-              if (k === 'doctor-portal') setActiveModule('patients');
+              if (k === 'doctor-portal') setActiveModule('consultation');
               else onNavigate(k);
             }}
           />
@@ -2756,7 +3623,7 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
           <DoctorDeskHome
             session={session}
             onNavigate={(k) => {
-              if (k === 'doctor-portal') setActiveModule('patients');
+              if (k === 'doctor-portal') setActiveModule('consultation');
               else onNavigate(k);
             }}
           />

@@ -163,7 +163,8 @@ function loadPersistedStudies(): RadiologyStudy[] {
     const raw = localStorage.getItem(RAD_STUDIES_KEY);
     if (!raw) return [];
     const p = JSON.parse(raw);
-    return Array.isArray(p) ? p : [];
+    const DEMO_IDS = new Set(['RAD-2026-0101', 'RAD-2026-0102', 'RAD-2026-0103', 'RAD-2026-0104', 'RAD-2026-0098', 'RAD-2026-0090', 'RAD-2026-0088']);
+    return Array.isArray(p) ? p.filter((s: { id?: string }) => !DEMO_IDS.has(String(s?.id || ''))) : [];
   } catch {
     return [];
   }
@@ -179,131 +180,8 @@ function persistStudies(studies: RadiologyStudy[]) {
 }
 
 function seedDemoIfEmpty(existing: RadiologyStudy[]): RadiologyStudy[] {
-  if (existing.length > 0) return existing;
-  const now = Date.now();
-  const base: RadStudyExt[] = [
-    {
-      id: 'RAD-2026-0101',
-      patientId: 'IGH-PT-2CKAR3',
-      patientName: 'Michael James',
-      modality: 'XR',
-      bodyPart: 'Chest PA',
-      reason: 'Cough · rule out consolidation',
-      status: 'acquired',
-      orderedAt: new Date(now - 2 * 3600e3).toISOString(),
-      radiologist: 'Pending',
-      findings: '',
-      priority: 'stat',
-      patientClass: 'ED',
-      reportPhase: 'none',
-      protocol: 'XR Chest 2 views',
-      orderingProvider: 'Dr. Amara Okafor',
-      contrast: 'None',
-    },
-    {
-      id: 'RAD-2026-0102',
-      patientId: 'IGH-PT-40OLLG',
-      patientName: 'Chioma Etim',
-      modality: 'US',
-      bodyPart: 'Abdomen',
-      reason: 'RUQ pain · gallstones?',
-      status: 'reported',
-      orderedAt: new Date(now - 26 * 3600e3).toISOString(),
-      radiologist: 'Dr. Bassey Ntuen',
-      findings: 'Normal abdominal ultrasound. No cholelithiasis. Liver, spleen, kidneys unremarkable.',
-      priority: 'routine',
-      patientClass: 'OP',
-      reportPhase: 'final',
-      protocol: 'US Abdomen complete',
-      orderingProvider: 'Dr. Emeka Adeyemi',
-    },
-    {
-      id: 'RAD-2026-0103',
-      patientId: 'IGH-PT-YB13KN',
-      patientName: 'Dahlia nen Arcade',
-      modality: 'CT',
-      bodyPart: 'Head',
-      reason: 'Headache · trauma screen',
-      status: 'in_progress',
-      orderedAt: new Date(now - 45 * 60e3).toISOString(),
-      radiologist: 'Pending',
-      priority: 'urgent',
-      patientClass: 'ED',
-      reportPhase: 'none',
-      protocol: 'CT Head non-contrast',
-      orderingProvider: 'ED Physician',
-      doseDlp: 620,
-      contrast: 'None',
-    },
-    {
-      id: 'RAD-2026-0104',
-      patientId: 'IGH-PT-2CKAR3',
-      patientName: 'Michael James',
-      modality: 'CT',
-      bodyPart: 'Chest',
-      reason: 'Suspected PE',
-      status: 'acquired',
-      orderedAt: new Date(now - 90 * 60e3).toISOString(),
-      radiologist: 'Pending',
-      priority: 'stat',
-      patientClass: 'IP',
-      reportPhase: 'none',
-      protocol: 'CTPA PE protocol',
-      orderingProvider: 'Dr. Amara Okafor',
-      contrast: 'IV contrast — 80 ml',
-      doseDlp: 410,
-      criticalFlagged: false,
-    },
-    {
-      id: 'RAD-2026-0098',
-      patientId: 'IGH-PT-2CKAR3',
-      patientName: 'Michael James',
-      modality: 'XR',
-      bodyPart: 'Left knee',
-      reason: 'Pain after fall',
-      status: 'reported',
-      orderedAt: new Date(now - 14 * 864e5).toISOString(),
-      radiologist: 'Dr. Bassey Ntuen',
-      findings: 'No fracture. Mild joint space narrowing. Soft tissues intact.',
-      priority: 'routine',
-      patientClass: 'OP',
-      reportPhase: 'final',
-    },
-    {
-      id: 'RAD-2026-0090',
-      patientId: 'IGH-PT-40OLLG',
-      patientName: 'Chioma Etim',
-      modality: 'MRI',
-      bodyPart: 'Lumbar spine',
-      reason: 'Chronic LBP',
-      status: 'reported',
-      orderedAt: new Date(now - 60 * 864e5).toISOString(),
-      radiologist: 'Dr. Fatima Al-Hassan',
-      findings: 'L4-L5 disc desiccation without significant canal stenosis. No cord compression.',
-      priority: 'routine',
-      patientClass: 'OP',
-      reportPhase: 'final',
-      comparisonAccession: 'RAD-2025-0440',
-    },
-    {
-      id: 'RAD-2026-0088',
-      patientId: 'IGH-PT-YB13KN',
-      patientName: 'Dahlia nen Arcade',
-      modality: 'XR',
-      bodyPart: 'Chest',
-      reason: 'Fever',
-      status: 'reported',
-      orderedAt: new Date(now - 3 * 864e5).toISOString(),
-      radiologist: 'Nathan · IGH-EKT-RAD-GO8D',
-      findings: 'CRITICAL: Large right pneumothorax with mediastinal shift. Immediate clinical correlation advised.',
-      priority: 'stat',
-      patientClass: 'ED',
-      reportPhase: 'final',
-      criticalFlagged: true,
-      criticalAcked: false,
-    },
-  ];
-  return base as RadiologyStudy[];
+  // Live-only: no demo studies. Studies come from doctor imaging orders on the clinical bus.
+  return existing;
 }
 
 export const RadiologyPacsSuite: React.FC = () => {
