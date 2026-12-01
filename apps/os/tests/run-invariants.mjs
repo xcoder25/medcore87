@@ -4002,6 +4002,32 @@ test('registered-patient-pending-bill-sync: collection status, non-destructive m
   assert.ok(accSrc.includes('listAccountsRequests(facilityId, { patientId: pt.id })'), 'Billing Office search must include Front Desk accounts requests');
 });
 
+test('emr-live-prescribe-and-no-demo-tabs: EMR Prescribe button opens modal & places rx order, tabs use live stores with zero fake labs/vitals/timeline', () => {
+  const emrSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/gateway-modules/EMRManager.tsx'), 'utf8');
+  // Must NOT have fake static toast-only prescribe button or hardcoded demo tabs
+  assert.ok(!emrSrc.includes("onClick={() => showToast('💊 e-Prescription order routed to MedCore Central Pharmacy')}"), 'Prescribe button must open real Rx workflow, not fake toast');
+  assert.ok(!emrSrc.includes("count: 4 },"), 'Labs tab count must be live labOrders.length, not hardcoded 4');
+  assert.ok(!emrSrc.includes("count: 2 },"), 'PACS tab count must be live patientPacsStudies.length, not hardcoded 2');
+  assert.ok(!emrSrc.includes('Dr. Emem Akpabio'), 'Timeline must use live events, not hardcoded Dr. Emem Akpabio');
+  assert.ok(!emrSrc.includes('Good morning Mr. Adams'), 'Ambient Scribe must not stream fake Mr. Adams dialogue');
+  assert.ok(!emrSrc.includes('AKSHIA-04421'), 'Interop billing must not show fake AKSHIA-04421 policy');
+  assert.ok(!emrSrc.includes('MOCK_PACS_STUDIES'), 'PACS tab must use live imaging orders, not MOCK_PACS_STUDIES');
+  assert.ok(!emrSrc.includes('Superpowered Order Sets'), 'EMR sidebar must not show distracting Superpowered Order Sets panel');
+  assert.ok(!emrSrc.includes('1-Click Protocol'), 'EMR sidebar must not show static 1-Click Protocol clutter');
+
+  // Must wire live clinical bus, vitals, notes, and modals
+  assert.ok(emrSrc.includes('data-testid="emr-prescribe-btn"'), 'EMR e-MAR tab must wire Prescribe EML Drug button');
+  assert.ok(emrSrc.includes('setRxModalOpen(true)'), 'Prescribe EML Drug button must open AKS-EML prescription modal');
+  assert.ok(emrSrc.includes('setLabModalOpen(true)'), 'Order Lab Test button must open live lab order modal');
+  assert.ok(emrSrc.includes('setImgModalOpen(true)'), 'Request Imaging Study button must open live imaging order modal');
+  assert.ok(emrSrc.includes("type: 'rx'") && emrSrc.includes('placeOrder('), 'EMR prescribing must place live rx orders on clinicalEventBus');
+  assert.ok(emrSrc.includes('upsertNote('), 'EMR Sign & Finalize must persist clinical notes via upsertNote');
+  assert.ok(emrSrc.includes('listVitals(facilityId'), 'EMR must read live triage/ward vitals');
+
+  const portalSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/dashboards/DoctorPortal.tsx'), 'utf8');
+  assert.ok(portalSrc.includes('<EMRManager\n            session={session}') || portalSrc.includes('session={session}'), 'DoctorPortal must pass session to EMRManager');
+});
+
 test('doctor-orders-realtime-no-demo: live lab/imaging ordering, cloud-polled, no demo radiology seed, all doctor roles routed', () => {
   const radSrc = fs.readFileSync(path.join(OS_ROOT, 'src/components/clinical-core/RadiologyPacsSuite.tsx'), 'utf8');
   assert.ok(!radSrc.includes('Michael James'), 'Radiology must not seed demo patients');

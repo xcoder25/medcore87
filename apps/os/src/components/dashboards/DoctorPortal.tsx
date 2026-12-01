@@ -894,12 +894,14 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
     setStep('consult');
   };
 
-  // Auto-open patient when arriving from DoctorDeskHome ("Start Consultation" / "Open Consultation") or resuming active consult
+  // Auto-open patient when arriving from DoctorDeskHome or EMR ("Bedside Consult")
   useEffect(() => {
     if (autoPickedOnce || step === 'consult') return;
     let targetVisitId = '';
+    let targetPatientId = '';
     try {
       targetVisitId = sessionStorage.getItem('medcore_active_consult_visit_id') || '';
+      targetPatientId = sessionStorage.getItem('medcore_active_consult_patient_id') || '';
     } catch {
       /* ignore */
     }
@@ -908,6 +910,29 @@ const ConsultationView: React.FC<{ session?: UserSession; onQuickNav?: (mod: Sub
       if (hit) {
         setAutoPickedOnce(true);
         openVisitInConsult(hit, hit.status !== 'with_provider');
+        return;
+      }
+    }
+    if (targetPatientId) {
+      try {
+        sessionStorage.removeItem('medcore_active_consult_patient_id');
+      } catch {
+        /* ignore */
+      }
+      const visitHit = queueVisits.find(
+        (v) =>
+          v.patientId.toUpperCase() === targetPatientId.toUpperCase() ||
+          v.hospitalNumber.toUpperCase() === targetPatientId.toUpperCase()
+      );
+      if (visitHit) {
+        setAutoPickedOnce(true);
+        openVisitInConsult(visitHit, visitHit.status !== 'with_provider');
+        return;
+      }
+      const regHit = findFacilityPatient(targetPatientId, targetPatientId);
+      if (regHit) {
+        setAutoPickedOnce(true);
+        openFacilityPatientInConsult(regHit);
         return;
       }
     }
@@ -3612,7 +3637,28 @@ export const DoctorPortal: React.FC<DoctorPortalProps> = ({ session, onNavigate,
       case 'appointments': return <AppointmentsView session={session} />;
       case 'tasks': return <TasksView />;
       case 'analytics': return <AnalyticsView />;
-      case 'emr': return <EMRManager onNavigate={(m) => onNavigate(m)} />;
+      case 'emr':
+        return (
+          <EMRManager
+            session={session}
+            onNavigate={(m, param) => {
+              if (m === 'consultation') {
+                if (param?.patientId) {
+                  try {
+                    sessionStorage.setItem('medcore_active_consult_patient_id', String(param.patientId));
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                setActiveModule('consultation');
+              } else if (m === 'prescriptions' || m === 'lab-orders' || m === 'radiology-orders') {
+                setActiveModule(m);
+              } else {
+                onNavigate(m);
+              }
+            }}
+          />
+        );
       case 'radiology-orders': return <RadiologyOrdersView session={session} />;
       case 'referrals': return <ReferralsManager session={session} onNavigate={(m) => onNavigate(m)} />;
       case 'messages': return <Placeholder icon={MessageSquare} label="Clinical Messaging" description="Secure clinician-to-clinician messaging, nurse escalations, department broadcasts, and ward-level notifications." color="#60A5FA" />;
